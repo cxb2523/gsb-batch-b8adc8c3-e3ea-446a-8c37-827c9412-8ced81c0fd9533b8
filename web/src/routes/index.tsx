@@ -7,6 +7,7 @@ import {
   ArrowRight01Icon,
   ArrowUp01Icon,
   Copy01Icon,
+  Download01Icon,
   FavouriteIcon,
   Github01Icon,
   RepeatIcon,
@@ -15,6 +16,7 @@ import {
   StarIcon,
   UnfoldMoreIcon,
 } from "@hugeicons/core-free-icons"
+import { toast } from "sonner"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -34,9 +36,11 @@ function IndexPage(): React.ReactElement {
   useSeslen((s) => s.loopVersion)
   const play = useSeslen((s) => s.play)
   const startLoop = useSeslen((s) => s.startLoop)
+  const exportWav = useSeslen((s) => s.exportWav)
 
   const [query, setQuery] = useState("")
   const [activeTags, setActiveTags] = useState<Set<string>>(() => new Set())
+  const [exporting, setExporting] = useState<Set<string>>(() => new Set())
 
   const total = Object.keys(presetEntries).length
 
@@ -87,6 +91,25 @@ function IndexPage(): React.ReactElement {
   async function onLoopClick(entry: PresetEntry, e: React.MouseEvent): Promise<void> {
     e.stopPropagation()
     await startLoop(entry.id)
+  }
+
+  async function onExportClick(entry: PresetEntry, e: React.MouseEvent): Promise<void> {
+    e.stopPropagation()
+    if (exporting.has(entry.id)) return
+    setExporting((prev) => new Set(prev).add(entry.id))
+    try {
+      const filename = await exportWav(entry.id)
+      toast.success(`Exported ${filename}`)
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      toast.error(`Export failed: ${message}`)
+    } finally {
+      setExporting((prev) => {
+        const next = new Set(prev)
+        next.delete(entry.id)
+        return next
+      })
+    }
   }
 
   async function onCopyClick(
@@ -203,6 +226,17 @@ function IndexPage(): React.ReactElement {
               >
                 <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} />
                 Copy
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                title={exporting.has(entry.id) ? "Exporting…" : "Export WAV"}
+                disabled={exporting.has(entry.id)}
+                onClick={(e) => void onExportClick(entry, e)}
+              >
+                <HugeiconsIcon icon={Download01Icon} strokeWidth={2} />
+                WAV
               </Button>
               <Button
                 type="button"

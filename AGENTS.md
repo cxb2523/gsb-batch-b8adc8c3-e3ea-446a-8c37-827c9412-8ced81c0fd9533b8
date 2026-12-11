@@ -89,6 +89,12 @@ const tap = ses.analyser({ fftSize: 256 }) // waveform/spectrum data for visuali
 const wav = await ses.render("victory", { durationSeconds: 1.5 }) // OfflineAudioContext → WAV Blob
 ```
 
+`render()` is isolated from live playback: it never stops a playing sound or
+touches the master/bus mixer, builds its graph from a snapshot of the call's
+options (`gain`/`pan`/`rate`/`detune`/`loop`/`sprite`), and disconnects every
+node it creates before the promise settles. Unknown names and missing
+runtime support reject without disturbing ongoing playback.
+
 Methods: `createSeslen()`, `play()`, `playPattern()`, `preload()`, `stop(name)`, `stopAll()`, `register()`, `unregister()`, `has()`, `names()`, `getVolume()`, `setVolume()`, `mute()`, `unmute()`, `isMuted()`, `bus(name)`, `now()`, `latency()`, `render(name)`, `analyser()`, `on()`, `off()`, `pause()`, `resume()`, `close()`, `isReady()`, `state()`.
 
 `SoundSource` is one of: a URL string, a decoded `AudioBuffer`, or a `SoundFactory` (`(ctx, destination, opts) => PlayHandle`). Built-in presets are factories.

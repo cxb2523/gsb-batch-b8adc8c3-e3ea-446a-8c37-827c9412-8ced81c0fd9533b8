@@ -1,7 +1,8 @@
 import { useMemo, useState } from "react"
 import { presetEntries, type PresetEntry } from "seslen/presets"
 import { HugeiconsIcon } from "@hugeicons/react"
-import { PlayCircleIcon, Search01Icon } from "@hugeicons/core-free-icons"
+import { Download01Icon, PlayCircleIcon, Search01Icon } from "@hugeicons/core-free-icons"
+import { toast } from "sonner"
 import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
@@ -23,8 +24,11 @@ export function PresetSidebar({
   const presetList = useMemo<PresetEntry[]>(() => Object.values(presetEntries) as PresetEntry[], [])
   const pushRecent = useRecentPresets((s) => s.push)
   const play = useSeslen((s) => s.play)
+  const exportWav = useSeslen((s) => s.exportWav)
+  const callOpts = useSeslen((s) => s.callOpts)
 
   const [query, setQuery] = useState("")
+  const [exporting, setExporting] = useState<Set<string>>(() => new Set())
 
   /**
    * Single flat list — no Recent block, no tag-filter chips. The search
@@ -58,6 +62,28 @@ export function PresetSidebar({
     e.stopPropagation()
     markRecent(entry)
     void play(entry.id)
+  }
+
+  async function exportPreset(entry: PresetEntry, e: React.MouseEvent): Promise<void> {
+    e.stopPropagation()
+    if (exporting.has(entry.id)) return
+    setExporting((prev) => new Set(prev).add(entry.id))
+    try {
+      // Export at the panel's current preview options so the file matches
+      // what the user hears when they preview. `exportWav` snapshots these
+      // immediately, so changing the sliders mid-render won't affect it.
+      const filename = await exportWav(entry.id, callOpts)
+      toast.success(`Exported ${filename}`)
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      toast.error(`Export failed: ${message}`)
+    } finally {
+      setExporting((prev) => {
+        const next = new Set(prev)
+        next.delete(entry.id)
+        return next
+      })
+    }
   }
 
   function startDrag(entry: PresetEntry, e: React.PointerEvent): void {
@@ -116,9 +142,11 @@ export function PresetSidebar({
               key={entry.id}
               entry={entry}
               active={activeId === entry.id}
+              exporting={exporting.has(entry.id)}
               onPick={() => pick(entry)}
               onPointerDown={(e) => startDrag(entry, e)}
               onPreview={(e) => preview(entry, e)}
+              onExport={(e) => void exportPreset(entry, e)}
             />
           ))}
 
@@ -140,17 +168,21 @@ export function PresetSidebar({
 interface PresetRowProps {
   entry: PresetEntry
   active: boolean
+  exporting: boolean
   onPick: () => void
   onPointerDown: (e: React.PointerEvent) => void
   onPreview: (e: React.MouseEvent) => void
+  onExport: (e: React.MouseEvent) => void
 }
 
 function PresetRow({
   entry,
   active,
+  exporting,
   onPick,
   onPointerDown,
   onPreview,
+  onExport,
 }: PresetRowProps): React.ReactElement {
   // Single-line row: dot + label fill the left column, the preview button
   // sits in a fixed right column (perfectly aligned across rows). Active
@@ -161,7 +193,7 @@ function PresetRow({
       role="button"
       tabIndex={0}
       data-active={active ? "true" : "false"}
-      className="group relative w-full pl-4 pr-2 h-10 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 cursor-pointer outline-none select-none"
+      className="group relative w-full pl-4 pr-2 h-10 grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-1 cursor-pointer outline-none select-none"
       onClick={onPick}
       onPointerDown={onPointerDown}
       onKeyDown={(e) => {
@@ -181,6 +213,23 @@ function PresetRow({
           {entry.label}
         </span>
       </span>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-sm"
+        title={exporting ? "Exporting…" : "Export WAV"}
+        aria-label={`Export ${entry.label} as WAV`}
+        disabled={exporting}
+        className="shrink-0 opacity-60 group-hover:opacity-100 transition-opacity"
+        onClick={onExport}
+        onPointerDown={(e) => e.stopPropagation()}
+      >
+        <HugeiconsIcon
+          icon={Download01Icon}
+          strokeWidth={2}
+          className={`size-4 ${exporting ? "animate-pulse" : ""}`}
+        />
+      </Button>
       <Button
         type="button"
         variant="ghost"

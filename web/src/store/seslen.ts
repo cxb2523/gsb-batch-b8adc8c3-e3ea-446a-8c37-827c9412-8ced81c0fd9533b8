@@ -39,6 +39,11 @@ interface SeslenState {
   playPattern: (steps: { at?: number; id: string; options?: PlayOptions }[]) => Promise<PlayHandle>
   startLoop: (id: string) => Promise<void>
   isLooping: (id: string) => boolean
+  /** Render `id` to a WAV file and download it. Resolves with the filename on
+   *  success and rejects with a descriptive error otherwise. Exporting is
+   *  isolated from live playback — it never stops loops or touches the
+   *  master / bus mixer state. */
+  exportWav: (id: string, opts?: PlayOptions) => Promise<string>
   stopAll: () => void
 }
 
@@ -51,6 +56,26 @@ function pushLog(
   const ts = new Date().toLocaleTimeString()
   const next = [{ ts, line, payload }, ...get().log].slice(0, 80)
   set({ log: next })
+}
+
+/** Save a rendered WAV blob to disk via a temporary object URL. The URL is
+ *  revoked shortly after the click so it never lingers — dozens of
+ *  back-to-back exports must not accumulate object URLs — but late enough
+ *  that the browser has finished reading the blob. */
+function triggerDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob)
+  try {
+    const a = document.createElement("a")
+    a.href = url
+    a.download = filename
+    a.rel = "noopener"
+    a.style.display = "none"
+    document.body.append(a)
+    a.click()
+    a.remove()
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(url), 1500)
+  }
 }
 
 export const useSeslen = create<SeslenState>((set, get) => {
@@ -123,6 +148,27 @@ export const useSeslen = create<SeslenState>((set, get) => {
       set({ loopVersion: get().loopVersion + 1 })
     },
     isLooping: (id) => loopHandles.has(id),
+
+    async exportWav(id, opts) {
+      // Snapshot the call options so a later slider change cannot leak into
+      // this export. Rendering itself is isolated from live playback: the
+      // live mixer (master + buses) is never read or written, and no live
+      // handle is stopped.
+      const durationMs = presetEntries[id]?.durationMs ?? 0
+      const durationSeconds = Math.max(0.25, Math.min(8, (durationMs || 600) / 1000 + 0.15))
+      const blob = await ses.render(id, {
+        ...opts,
+        durationSeconds,
+      })
+      if (!(blob instanceof Blob)) {
+        throw new Error(`seslen: render("${id}") did not return a Blob`)
+      }
+      const filename = `${id}.wav`
+      triggerDownload(blob, filename)
+      pushLog(get, set, `export "${id}" → ${filename}`, opts ?? {})
+      return filename
+    },
+
     stopAll: () => {
       ses.stopAll()
       for (const [, l] of loopHandles) {

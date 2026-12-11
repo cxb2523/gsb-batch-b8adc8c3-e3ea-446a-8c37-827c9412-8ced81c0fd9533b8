@@ -182,7 +182,19 @@ await ses.play("notify", { when: ses.now() + 0.25 })
 const wav = await ses.render("victory", { durationSeconds: 1.5 })
 const url = URL.createObjectURL(wav)
 // download / share / preview
+URL.revokeObjectURL(url) // release once the download has started
 ```
+
+Rendering runs on a private `OfflineAudioContext` and is fully independent of
+live playback: it never stops a playing sound and never reads or mutates the
+master volume, mute state or bus mixer. The graph is built from a snapshot of
+the options passed to this call (`gain`, `pan`, `rate`, `detune`, `loop`,
+`sprite`), so mutating the options object or changing the mixer mid-render has
+no effect on the result. `loop` / `sprite` apply to URL and `AudioBuffer`
+sources; synthesised presets are one-shot recipes, so those flags are ignored
+for them (their `pan` still applies). Unknown names and unsupported runtimes
+reject with a `SeslenError` / `ContextNotReadyError`; every node is released
+when the call settles, so repeated exports do not leak audio nodes.
 
 ### 8) Visualise the master signal
 

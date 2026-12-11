@@ -7,7 +7,7 @@
  * @module
  */
 /// <reference path="./env.d.ts" />
-import { ContextNotReadyError, SeslenError } from "./errors.ts"
+import { ContextNotReadyError, DecodeError, LoadError, SeslenError } from "./errors.ts"
 import { watchReducedMotion } from "./_a11y.ts"
 import { createAnalyser } from "./_analyser.ts"
 import { createBuses } from "./_buses.ts"
@@ -453,12 +453,30 @@ export function createSeslen<TName extends string = string>(
     async render(name, renderOpts) {
       const source = registry.resolve(name)
       if (source === undefined) throw new SeslenError(`seslen: unknown sound "${name}"`)
+
+      // Rendering is an isolated operation: it never reads or mutates the
+      // live master volume / mute / bus state, and never touches a playing
+      // handle. The only shared state is the URL decode cache, which is
+      // read-only from here — reusing a decoded buffer avoids a redundant
+      // fetch without giving the offline graph any handle on live playback.
+      const cached = urlCache
       return renderToWav(
         source,
         async (url, off) => {
-          const res = await fetch(url)
+          if (cached) return cached.get(url)
+          let res
+          try {
+            res = await fetch(url)
+          } catch (cause) {
+            throw new LoadError(`seslen: failed to fetch ${url}`, { cause })
+          }
+          if (!res.ok) throw new LoadError(`seslen: failed to fetch ${url}`)
           const bytes = await res.arrayBuffer()
-          return off.decodeAudioData(bytes)
+          try {
+            return await off.decodeAudioData(bytes)
+          } catch (cause) {
+            throw new DecodeError(`seslen: failed to decode ${url}`, { cause })
+          }
         },
         renderOpts,
       )
