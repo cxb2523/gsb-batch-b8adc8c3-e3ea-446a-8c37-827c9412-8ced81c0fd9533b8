@@ -581,7 +581,7 @@ A pad with no family match resolves to the `generic` family (`Btn 0`, …).
 
 ### Built-in profile edits are in memory
 
-`GamepadRuntime` can edit mapping entries in the active profile definition in memory. That affects label resolution and logical mapping during the current session, but it is separate from the normal binding persistence model. Edits apply to every pad of the same model, survive a reconnect, start from the pad's standard layout when it has no exact profile, and are gone on reload. `removeGamepadProfileMappingEntry()` restores a code's base entry; `resetGamepadProfileMapping()` drops all edits.
+`GamepadRuntime` can edit mapping entries in the active profile definition in memory. That affects label resolution and logical mapping during the current session, but it is separate from the normal binding persistence model. Edits are scoped to the physical device session (`gamepad.index` plus the raw `Gamepad.id`), so two same-model pads online at once keep separate edits and a different pad reusing a slot starts from its own resolution; the previous device's edit and cache are retired on disconnect/connect or on the first polled frame of the replacement. Reconnecting the same pad keeps its edits; edits start from the pad's standard layout when it has no exact profile and are gone on reload. `removeGamepadProfileMappingEntry()` restores a code's base entry; `resetGamepadProfileMapping()` drops that device's edits.
 
 ## Recommended reading order
 

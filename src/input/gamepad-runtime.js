@@ -167,6 +167,28 @@ function deepClone(value) {
 }
 
 /**
+ * Identity of the physical device currently occupying a slot, for the runtime's
+ * per-device state (mapping edits and resolved-profile cache).
+ *
+ * The Web Gamepad API exposes only `index` (a slot another device can reuse)
+ * and `id` (the browser's model string, identical for two pads of the same
+ * model). Combining the two keeps devices isolated along the whole chain:
+ *   - two identical pads online at once differ by `index` (slot 0 vs slot 1);
+ *   - a different device taking a slot differs by its raw `id` — this also
+ *     separates the same model reported in two id forms (Chrome's
+ *     `Vendor: … Product: …` string vs Firefox's `vendor-product-name`);
+ *   - disconnect then reconnect of the same pad keeps the same key, so its
+ *     in-memory edits survive the reconnect.
+ * @param {{ index?: number, id?: unknown } | null | undefined} gamepad
+ * @returns {string}
+ */
+function getGamepadDeviceKey(gamepad) {
+  const index = Number.isInteger(gamepad?.index) ? gamepad.index : -1;
+  const id = typeof gamepad?.id === 'string' ? gamepad.id : '';
+  return `${index}:${id}`;
+}
+
+/**
  * Mapping that reproduces the standard layout of a pad: every logical button
  * and axis direction the pad has, mapped to its own raw button or axis.
  * @param {{ buttons?: ArrayLike<unknown>, axes?: ArrayLike<unknown> } | null} gamepad
@@ -224,11 +246,29 @@ export class GamepadRuntime {
     this._pressedCodes = new Map();
     /** @type {Map<number, Map<number, number>>} per gamepad: axis -> the non-zero live value last sent */
     this._analogActive = new Map();
-    /** @type {Map<number, any>} */
+    /**
+     * Resolved profiles per slot, tagged with the device key they were resolved
+     * for. A cached entry is valid only while the same `(index, raw id)` device
+     * occupies the slot; another pad reusing the index gets a fresh resolution.
+     * @type {Map<number, { deviceKey: string, resolved: any }>}
+     */
     this._resolvedProfileByGamepadIndex = new Map();
+    /**
+     * Device key of the gamepad last processed per slot. Compared every frame so
+     * a slot replacement without a disconnect event (simulated pads, tests) is
+     * detected and the previous device's session state is retired.
+     * @type {Map<number, string>}
+     */
+    this._processedDeviceKeyByIndex = new Map();
     /** @type {Map<string, { type: 'profile', key: string } | { type: 'family', family: string }>} */
     this._profileOverrides = loadProfileOverrides(options.profileOverrides);
-    /** @type {Map<string, any>} */
+    /**
+     * In-memory mapping edits keyed by {@link getGamepadDeviceKey} — one entry
+     * per physical device session, never per model identity, so two same-model
+     * pads (whether online together at different indices or sequentially in one
+     * slot under different raw ids) do not share edits.
+     * @type {Map<string, any>}
+     */
     this._profileDefinitionOverrides = new Map();
     /** @type {WeakMap<object, CompiledControllerMapping>} compiled mapping per definition object */
     this._compiledProfileCache = new WeakMap();
@@ -265,6 +305,10 @@ export class GamepadRuntime {
       cancelAnimationFrame(this._rafId);
       this._rafId = null;
     }
+    // Teardown is a closing path too: every held code gets its release and every
+    // active analog axis its final 0, so a destroyed manager never leaves a
+    // pressed action or a stale analog value behind.
+    this._releaseAllActiveInputs();
     if (this._captureCallback) {
       const cb = this._captureCallback;
       this._captureCallback = null;
@@ -494,7 +538,10 @@ export class GamepadRuntime {
 
     for (const legacyKey of getGamepadIdentityKeys(gp.id).slice(1)) this._profileOverrides.delete(legacyKey);
     this._profileOverrides.set(identityKey, normalised);
-    this._resolvedProfileByGamepadIndex.delete(gp.index);
+    // Overrides are stored per model, so a switch for one slot can also change
+    // the resolution of another connected pad of the same model; drop every
+    // cached resolution (they rebuild on the next frame / read).
+    this._resolvedProfileByGamepadIndex.clear();
     this._emitProfileChange(gp);
     return true;
   }
@@ -511,7 +558,7 @@ export class GamepadRuntime {
 
     let deleted = false;
     for (const key of getGamepadIdentityKeys(gp.id)) deleted = this._profileOverrides.delete(key) || deleted;
-    this._resolvedProfileByGamepadIndex.delete(gp.index);
+    this._resolvedProfileByGamepadIndex.clear();
     this._emitProfileChange(gp);
     return deleted;
   }
@@ -530,6 +577,9 @@ export class GamepadRuntime {
     const identityKey = getGamepadIdentityKey(gp?.id ?? null);
     if (!gp || !identityKey || typeof code !== 'string' || !code.trim()) return false;
 
+    // Edits belong to this physical device session (slot + raw id), not to the
+    // model identity: a second same-model pad must not see this edit.
+    const deviceKey = getGamepadDeviceKey(gp);
     const resolved = this._getResolvedProfileForGamepad(gp);
     const editable = this._createEditableDefinition(gp, resolved);
     if (!editable.mapping || typeof editable.mapping !== 'object') editable.mapping = {};
@@ -565,12 +615,12 @@ export class GamepadRuntime {
     }
 
     editable.capturedAt = new Date().toISOString();
-    // A mapping back to its base is no edit: drop it, the source returns to
-    // exact / family / generic.
+    // A mapping back to its base is no edit: drop this device's edit, the source
+    // returns to exact / family / generic.
     if (this._sameMapping(editable.mapping, baseMapping)) {
-      for (const key of getGamepadIdentityKeys(gp.id)) this._profileDefinitionOverrides.delete(key);
+      this._profileDefinitionOverrides.delete(deviceKey);
     } else {
-      this._profileDefinitionOverrides.set(identityKey, editable);
+      this._profileDefinitionOverrides.set(deviceKey, editable);
     }
     this._resolvedProfileByGamepadIndex.delete(gp.index);
     this._emitProfileChange(gp);
@@ -598,8 +648,8 @@ export class GamepadRuntime {
     if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') return false;
     const gp = [...navigator.getGamepads()].find(g => g && g.index === gamepadIndex);
     if (!gp) return false;
-    let deleted = false;
-    for (const key of getGamepadIdentityKeys(gp.id)) deleted = this._profileDefinitionOverrides.delete(key) || deleted;
+    // Drop only this device session's edits; another same-model pad keeps its own.
+    const deleted = this._profileDefinitionOverrides.delete(getGamepadDeviceKey(gp));
     if (!deleted) return false;
     this._resolvedProfileByGamepadIndex.delete(gp.index);
     this._emitProfileChange(gp);
@@ -643,22 +693,52 @@ export class GamepadRuntime {
   // ── Private ───────────────────────────────────────────────────────────────
 
   _handleConnect(e) {
-    // Resolve through the override- and edit-aware path, so in-memory mapping
-    // edits keep applying after a reconnect.
-    this._resolvedProfileByGamepadIndex.delete(e.gamepad.index);
-    this._getResolvedProfileForGamepad(e.gamepad);
+    const gamepad = e?.gamepad;
+    const gamepadIndex = Number.isInteger(gamepad?.index) ? gamepad.index : null;
+    if (gamepadIndex != null) {
+      const deviceKey = getGamepadDeviceKey(gamepad);
+      const previousKey = this._processedDeviceKeyByIndex.get(gamepadIndex);
+      if (previousKey && previousKey !== deviceKey) {
+        // A different device now owns the slot (a connect after the previous
+        // pad's disconnect, or events arriving out of order / a simulated swap):
+        // the previous device's edit and any stale per-slot state must not
+        // follow the new device.
+        this._retireDeviceSession(gamepadIndex, previousKey);
+      } else {
+        // Same device reconnecting: its edge state was cleared on disconnect;
+        // only the resolution cache needs dropping so the retained device edit
+        // (same device key) is layered back in.
+        this._resolvedProfileByGamepadIndex.delete(gamepadIndex);
+      }
+      this._processedDeviceKeyByIndex.set(gamepadIndex, deviceKey);
+      // Resolve through the override- and edit-aware path, so a reconnect of the
+      // same pad keeps applying its in-memory mapping edits.
+      this._getResolvedProfileForGamepad(gamepad);
+    } else if (gamepad) {
+      this._resolvedProfileByGamepadIndex.delete(gamepad.index);
+    }
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('bm-gamepad-connected', { detail: e.gamepad }));
     }
   }
 
   _handleDisconnect(e) {
-    this._releaseActiveInputs(e.gamepad.index);
-    this._curState.delete(e.gamepad.index);
-    this._latched.delete(e.gamepad.index);
-    this._pressedCodes.delete(e.gamepad.index);
-    this._analogActive.delete(e.gamepad.index);
-    this._resolvedProfileByGamepadIndex.delete(e.gamepad.index);
+    const gamepad = e?.gamepad;
+    const gamepadIndex = Number.isInteger(gamepad?.index) ? gamepad.index : null;
+    if (gamepadIndex != null) {
+      // Release every held input of this pad before dropping its bookkeeping, so
+      // listeners receive the final released / analog-0 events.
+      this._releaseActiveInputs(gamepadIndex);
+      this._curState.delete(gamepadIndex);
+      this._latched.delete(gamepadIndex);
+      this._pressedCodes.delete(gamepadIndex);
+      this._analogActive.delete(gamepadIndex);
+      this._resolvedProfileByGamepadIndex.delete(gamepadIndex);
+      // Keep _processedDeviceKeyByIndex and the device-keyed edit: a reconnect
+      // of the SAME pad (same index + raw id) restores its session and edits;
+      // _handleConnect / the next poll retire them when a different device takes
+      // the slot.
+    }
     if (this._captureCallback) {
       const cb = this._captureCallback;
       this._captureCallback = null;
@@ -666,6 +746,33 @@ export class GamepadRuntime {
     }
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('bm-gamepad-disconnected', { detail: e.gamepad }));
+    }
+  }
+
+  /**
+   * Drop all per-slot edge/latch bookkeeping and the mapping edit of the device
+   * that previously occupied a slot. Called when a slot replacement is detected
+   * (a connect event for another device, or a polled frame with a new device
+   * key). Active inputs are released first.
+   * @param {number} gamepadIndex
+   * @param {string} [previousDeviceKey]
+   * @private
+   */
+  _retireDeviceSession(gamepadIndex, previousDeviceKey = null) {
+    this._releaseActiveInputs(gamepadIndex);
+    this._curState.delete(gamepadIndex);
+    this._latched.delete(gamepadIndex);
+    this._pressedCodes.delete(gamepadIndex);
+    this._analogActive.delete(gamepadIndex);
+    this._resolvedProfileByGamepadIndex.delete(gamepadIndex);
+    this._processedDeviceKeyByIndex.delete(gamepadIndex);
+    if (previousDeviceKey) this._profileDefinitionOverrides.delete(previousDeviceKey);
+  }
+
+  /** Fire the final release / analog-zero for every slot with live state. @private */
+  _releaseAllActiveInputs() {
+    for (const gamepadIndex of [...this._curState.keys()]) {
+      this._releaseActiveInputs(gamepadIndex);
     }
   }
 
@@ -679,6 +786,17 @@ export class GamepadRuntime {
   }
 
   _processGamepad(gamepad) {
+    // A different device can appear at an index without any disconnect/connect
+    // event in between (a real pad appearing while a simulated one holds slot 0,
+    // or a test swapping the navigator stub). Retire the previous session first
+    // so its edits, cache and edge state never bleed into the new device.
+    const deviceKey = getGamepadDeviceKey(gamepad);
+    const previousDeviceKey = this._processedDeviceKeyByIndex.get(gamepad.index);
+    if (previousDeviceKey != null && previousDeviceKey !== deviceKey) {
+      this._retireDeviceSession(gamepad.index, previousDeviceKey);
+    }
+    this._processedDeviceKeyByIndex.set(gamepad.index, deviceKey);
+
     const hasPrev = this._curState.has(gamepad.index);
     const prev = this._curState.get(gamepad.index) ?? {
       buttons: new Array(GP_BUTTON_COUNT).fill(false),
@@ -936,15 +1054,17 @@ export class GamepadRuntime {
    * @private
    */
   _getResolvedProfileForGamepad(gamepad) {
-    // Cached per index, valid only for the pad it was resolved for: another pad
-    // can take an index without a disconnect in between (a real pad appearing
-    // while a simulated one holds slot 0).
+    // Cached per slot and tagged with the device key it was resolved for: another
+    // pad can take an index without a disconnect in between (a real pad appearing
+    // while a simulated one holds slot 0), and two same-model pads share an id
+    // but differ by index. A tag mismatch forces a fresh resolution.
+    const deviceKey = getGamepadDeviceKey(gamepad);
     const cached = this._resolvedProfileByGamepadIndex.get(gamepad.index);
-    if (cached && cached.gamepadId === (typeof gamepad.id === 'string' ? gamepad.id : null)) {
-      return cached;
+    if (cached && cached.deviceKey === deviceKey) {
+      return cached.resolved;
     }
     const resolved = this._resolveForGamepad(gamepad);
-    this._resolvedProfileByGamepadIndex.set(gamepad.index, resolved);
+    this._resolvedProfileByGamepadIndex.set(gamepad.index, { deviceKey, resolved });
     return resolved;
   }
 
@@ -959,8 +1079,9 @@ export class GamepadRuntime {
     const resolved = resolveGamepadProfile(gamepad, {
       override: this._getOverrideForGamepadId(gamepad.id),
     });
-    const identityKey = getGamepadIdentityKey(gamepad.id);
-    const editedDefinition = identityKey ? this._profileDefinitionOverrides.get(identityKey) : null;
+    // The edit is scoped to this device session (slot + raw id), so a same-model
+    // pad at another index or a replacement in the same slot never inherits it.
+    const editedDefinition = this._profileDefinitionOverrides.get(getGamepadDeviceKey(gamepad));
     if (!editedDefinition) return resolved;
     return {
       ...resolved,
@@ -1000,14 +1121,15 @@ export class GamepadRuntime {
 
   _createEditableDefinition(gamepad, resolvedProfile) {
     const identityKey = getGamepadIdentityKey(gamepad?.id ?? null);
-    const existing = identityKey ? this._profileDefinitionOverrides.get(identityKey) : null;
+    const deviceKey = getGamepadDeviceKey(gamepad);
+    const existing = this._profileDefinitionOverrides.get(deviceKey);
     if (existing) return deepClone(existing);
 
     const base = deepClone(resolvedProfile?.definition) || {};
     const { vendorId, productId, name } = parseGamepadId(gamepad?.id ?? null);
 
     return {
-      key: base.key ?? (vendorId && productId ? `${vendorId}-${productId}` : identityKey ?? 'custom-profile'),
+      key: base.key ?? (vendorId && productId ? `${vendorId}-${productId}` : identityKey ?? `slot-${gamepad?.index ?? 0}-custom-profile`),
       vendorId: base.vendorId ?? vendorId,
       productId: base.productId ?? productId,
       // The device name without the browser's mapping tag; sourceId keeps the raw id.

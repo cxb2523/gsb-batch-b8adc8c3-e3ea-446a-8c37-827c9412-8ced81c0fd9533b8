@@ -4,6 +4,10 @@ All notable changes to bind-manager are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+
+- **Mapping edits, model switches and connection state no longer bleed between gamepads.** In-memory mapping edits were stored under the controller model identity (`vendor-product`, or the legacy `id:<id>` key), so two pads of the same model shared one edit: editing one of two identical pads online at slots 0 and 1 changed the other, and a same-model pad that took a slot after the previous one disconnected reused the previous device's edit and resolved against it (a press of its own physical button triggered the old device's mapping). Edits are now scoped to the physical device session keyed by `gamepad.index` plus the raw `Gamepad.id`, and the resolved-profile cache is tagged with that key. Two same-model pads online at once keep separate edits; a slot replacement signalled by connect/disconnect events or detected on the first polled frame retires the previous device's active inputs, latch/pressed/analog bookkeeping, cached resolution and edit, so the new pad answers with its own resolution and edits. Reconnecting the *same* pad (same index and raw id) still keeps its in-memory edits, as before. A model override change now clears every slot's resolution cache, so a model switch on one pad of a same-model pair cannot leave a sibling on a stale resolution; labels and dispatched events always read the same per-index resolved profile. `GamepadRuntime.stop()` (manager `destroy()`) now fires the final `released` / analog-0 for every live slot too, completing the suppress/disconnect/capture teardown paths. The per-frame hot path keeps its cached resolution, `WeakMap`-compiled mapping and zero serialization on steady frames; slot-keyed maps stay bounded across repeated hot-swap rounds.
+
 ## [0.2.4] - 2026-11-22
 
 ### Fixed

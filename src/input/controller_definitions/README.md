@@ -68,7 +68,7 @@ The resolution order is:
 4. Detected family such as `xbox` or `dualshock4`.
 5. Generic.
 
-In-memory mapping edits (the Controller Test's Profile editor, `setGamepadProfileMappingEntry()`) replace the result for that controller model until reload (`source: 'memory-edit'`).
+In-memory mapping edits (the Controller Test's Profile editor, `setGamepadProfileMappingEntry()`) replace the resolved result for that physical device session until reload (`source: 'memory-edit'`). Edits are keyed by slot index plus the raw `Gamepad.id`, not by the vendor/product model key: two same-model pads at different indices, or two same-model devices that successively reuse one slot under different id forms, never share edits; a slot replacement retires the previous device's edit and cached resolution. The same pad reconnecting at the same index and id keeps its edits.
 
 When a profile applies, it provides:
 
