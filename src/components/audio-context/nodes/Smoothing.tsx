@@ -8,6 +8,7 @@ import { Select } from "../lib/Select";
 import { SignalNode } from "../lib/signalNode";
 import { SignalPort } from "../ports/SignalPort";
 import { dispose } from "$library/dispose";
+import { effect } from "@preact/signals-react";
 import { group, icon } from "../_groups";
 import { Spline } from "lucide-react";
 import { line } from "../lib/line";
@@ -33,7 +34,14 @@ export default class extends BaseNode {
     <SignalPort value={this._input} />
   );
 
+  // Эффект синхронизирует тип кривой и при монтировании (важно после восстановления
+  // проекта или переиспользования узла из пула), и при каждом выборе в Select.
+  // destroy() возвращает worklet в пул со сброшенными props, поэтому без явного пуша
+  // первый звук шёл бы с кривой по умолчанию, а не с сохранённой.
   _connect = () => dispose(
+    effect(() => {
+      this.#processor.props.type = this._type.value;
+    }),
     () => this.#processor.destroy()
   );
 
@@ -73,8 +81,7 @@ export default class extends BaseNode {
       <Select
         label="Type"
         value={this._type}
-        variants={variants}
-        change={v => this.#processor.props.type = v} />
+        variants={variants} />
 
       <Range
         label="Frames"

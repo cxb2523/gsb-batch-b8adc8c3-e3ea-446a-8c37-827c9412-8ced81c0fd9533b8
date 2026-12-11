@@ -163,9 +163,14 @@ export default await defineWorklet({
     type: 'linear'
   } as { type: FunctionType; },
   context: {
+    // Первый блок после (пере)создания процессора: переход ещё ни разу не начинался.
+    // Пока флаг снят, выход просто повторяет вход — никакого «остаточного» пандуса.
+    initialized: false as boolean,
     fromValue: 0,
     toValue: 0,
-    previewValue: 0,
+    // Последнее фактически выданное значение — точка, с которой всегда продолжается переход.
+    current: 0,
+    // Сколько сэмплов текущего сегмента уже пройдено.
     times: 0,
   },
   options: {
@@ -178,35 +183,50 @@ export default await defineWorklet({
     for (var i = 0; i < this.numFrames; i++) {
       var value = this.param('value', i);
       var count = this.param('frames', i);
-      var func = functions[props.type];
+      var func = functions[props.type] ?? functions.linear;
 
-      if (count <= 1 || !func) {
+      // Битые настройки и нулевая/отрицательная длительность: мгновенное следование,
+      // без деления на ноль, NaN и застревающего прогресса.
+      if (!Number.isFinite(count) || !Number.isFinite(value) || count <= 1) {
+        var safe = Number.isFinite(value) ? value : ctx.current;
+        ctx.initialized = true;
+        ctx.fromValue = safe;
+        ctx.toValue = safe;
+        ctx.current = safe;
+        ctx.times = 0;
+        outL[i] = safe;
+        continue;
+      }
+
+      // Чистый старт: выходим из текущего значения входа без вступительного перехода.
+      if (!ctx.initialized) {
+        ctx.initialized = true;
         ctx.fromValue = value;
         ctx.toValue = value;
-        ctx.previewValue = value;
+        ctx.current = value;
         ctx.times = 0;
         outL[i] = value;
         continue;
       }
 
+      // Любое изменение цели (в т.ч. прямо посреди перехода) начинает новый сегмент
+      // строго с последнего выданного значения — без скачка и отката.
       if (ctx.toValue !== value) {
-        ctx.fromValue = ctx.previewValue;
+        ctx.fromValue = ctx.current;
         ctx.toValue = value;
         ctx.times = 0;
       }
 
-      if (ctx.times < count) {
+      if (ctx.times < count)
         ctx.times++;
-      } else {
-        ctx.times = count;
-      }
 
-      var time = ctx.times / count;
+      // Длительность могли укоротить на лету: не даём t выйти за [0, 1],
+      // иначе кривая (особенно easeInBack/elastic) дала бы повторный заход и скачок.
+      var time = ctx.times >= count ? 1 : ctx.times / count;
       var delta = func(time);
 
-      ctx.previewValue = ctx.fromValue + (ctx.toValue - ctx.fromValue) * delta;
-
-      outL[i] = ctx.previewValue;
+      ctx.current = ctx.fromValue + (ctx.toValue - ctx.fromValue) * delta;
+      outL[i] = ctx.current;
     }
   }
 });

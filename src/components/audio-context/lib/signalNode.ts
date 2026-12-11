@@ -134,4 +134,17 @@ export class SignalNode extends Signal<number> {
       this.default = params?.default ?? this.node.offset.defaultValue;
     }
   }
+
+  // Вызывается из start.ts при размонтировании порта: освобождает узлы графа,
+  // чтобы удалённые ноды не накапливались в AudioContext при длительной работе.
+  stop() {
+    try {
+      this.node.disconnect();
+      this.node.stop();
+    } catch { }
+
+    try {
+      this.#analyze.disconnect();
+    } catch { }
+  }
 }
