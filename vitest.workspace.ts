@@ -415,6 +415,7 @@ export default defineWorkspace([
         "test/casino-table-money.test.ts",
         "test/casino-table-clock.test.ts",
         "test/casino-table-lock-order.test.ts",
+        "test/casino-table-stuck-regressions.test.ts",
         "test/casino-table-events.test.ts",
         "test/casino-floor.test.ts",
         "test/casino-interior-acceptance.test.ts",
