@@ -82,6 +82,9 @@ let atlasPreviewUrl;
 let lastRenderedTime = Number.NaN;
 let lastProgressStep = -1;
 let lastStageText = '';
+// Bumped on every applied recipe so an export can tell whether the
+// configuration changed while it was rendering.
+let recipeVersion = 0;
 
 // Resolving computed styles on every icon repaint forces a style recalculation.
 // The value is cached here and refreshed whenever the recipe palette changes.
@@ -249,7 +252,7 @@ const sanitizeFilename = (value) => String(value ?? '')
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '') || 'ability-fx';
 
-const exportName = () => `${sanitizeFilename(baseRecipe.name)}-${sanitizeFilename(baseRecipe.motif)}`;
+const exportName = (recipe = baseRecipe) => `${sanitizeFilename(recipe.name)}-${sanitizeFilename(recipe.motif)}`;
 
 const timestamp = () => new Date().toISOString().replace(/[:.]/g, '-');
 
@@ -288,6 +291,10 @@ const currentExportOptions = () => ({
     fps: Math.round(boundedSetting(fpsSelect.value, 16, 12, 24))
 });
 
+// The live preview steps through exactly the frames the exporter renders, so
+// the frame count selector drives both with the same bounded value.
+const currentFrameCount = () => Math.round(boundedSetting(frameCountSelect.value, 32, 24, 48));
+
 const beginExport = () => {
     if (exportInProgress) {
         setNotice('An export is already in progress.', 'default');
@@ -301,6 +308,26 @@ const beginExport = () => {
 const endExport = () => {
     exportInProgress = false;
     exportButtons.forEach((button) => { button.disabled = false; });
+};
+
+// An export snapshots the recipe and the export options the moment it starts.
+// Controls stay usable while frames render, but the file on disk always
+// matches one consistent configuration — never a mix of two.
+const beginExportSession = () => ({
+    recipe: baseRecipe,
+    version: recipeVersion,
+    options: currentExportOptions()
+});
+
+// If the configuration changed mid-export the file is still internally
+// consistent (it matches the settings from when the export started); say so
+// and ask for a re-export instead of silently shipping stale content.
+const finishExportSession = (session, successMessage) => {
+    if (recipeVersion !== session.version) {
+        setNotice('Settings changed during export — file matches the earlier configuration. Export again for the new settings.', 'default');
+    } else {
+        setNotice(successMessage, 'success');
+    }
 };
 
 const updateRecipeReadout = () => {
@@ -339,6 +366,7 @@ const resetPlayback = () => {
 const applyRecipe = (recipe, { showNotice = false } = {}) => {
     baseRecipe = structuredClone(recipe);
     activeEffect = new AbilityEffect(baseRecipe);
+    recipeVersion += 1;
     updateRecipeReadout();
     syncControls();
     resetPlayback();
@@ -348,6 +376,9 @@ const applyRecipe = (recipe, { showNotice = false } = {}) => {
     lastRenderedTime = Number.NaN;
     lastProgressStep = -1;
     lastStageText = '';
+    // Paint the first frame of the new configuration synchronously so the canvas
+    // never keeps showing the previous recipe while waiting for the next rAF.
+    activeEffect.draw(context, 0);
     if (showNotice) setNotice('Effect updated', 'success');
 };
 
@@ -400,6 +431,13 @@ const animationLoop = (now) => {
         time %= activeEffect.duration;
     }
 
+    // The preview steps through exactly the frames the exporter renders, so the
+    // frame count selector drives both with the same cadence and the canvas can
+    // never show a frame the export would not produce.
+    const frameCount = currentFrameCount();
+    const frameIndex = Math.min(frameCount - 1, Math.floor((time / activeEffect.duration) * frameCount));
+    time = frameIndex * activeEffect.duration / frameCount;
+
     if (time === lastRenderedTime) return;
     lastRenderedTime = time;
 
@@ -410,7 +448,7 @@ const animationLoop = (now) => {
         frameProgress.style.width = `${progressStep / 2}%`;
         lastProgressStep = progressStep;
     }
-    const stageText = `${getStage()} · ${time.toFixed(1)}s`;
+    const stageText = `${getStage()} · frame ${frameIndex + 1}/${frameCount}`;
     if (stageText !== lastStageText) {
         stageLabel.textContent = stageText;
         lastStageText = stageText;
@@ -442,11 +480,10 @@ const prepareGifFrame = (frame) => {
     return prepared;
 };
 
-const captureFrames = async () => {
-    const settings = currentExportOptions();
+const captureFrames = async (recipe, settings) => {
     setNotice('Rendering seamless loop…');
     const result = await renderEffectFrames({
-        recipe: baseRecipe,
+        recipe,
         size: settings.size,
         frameCount: settings.frameCount
     });
@@ -461,24 +498,29 @@ const releaseAfterDownload = (url) => {
 
 const exportAtlas = async () => {
     if (!beginExport()) return;
+    const session = beginExportSession();
     try {
-        const { frames, size } = await captureFrames();
+        const { frames, size } = await captureFrames(session.recipe, session.options);
         const atlas = createAtlas(frames, size);
         const blob = await canvasToBlob(atlas);
         releaseAtlasPreview();
         // Separate URLs prevent a recipe change (which releases the preview) from
         // invalidating the object URL the browser is still streaming to disk.
-        const previewUrl = URL.createObjectURL(blob);
         const downloadBlobUrl = URL.createObjectURL(blob);
-        atlasPreviewUrl = previewUrl;
-        const image = new Image();
-        image.src = previewUrl;
-        image.alt = `${baseRecipe.name} sprite atlas`;
-        atlasPreview.replaceChildren(image);
-        atlasPreviewShell.hidden = false;
-        downloadUrl(downloadBlobUrl, `atlas-${exportName()}-${timestamp()}.png`);
+        downloadUrl(downloadBlobUrl, `atlas-${exportName(session.recipe)}-${timestamp()}.png`);
         releaseAfterDownload(downloadBlobUrl);
-        setNotice('Sprite atlas exported', 'success');
+        // Only reveal the atlas preview when it still matches the current
+        // configuration; a mid-export recipe change already hid the panel.
+        if (recipeVersion === session.version) {
+            const previewUrl = URL.createObjectURL(blob);
+            atlasPreviewUrl = previewUrl;
+            const image = new Image();
+            image.src = previewUrl;
+            image.alt = `${session.recipe.name} sprite atlas`;
+            atlasPreview.replaceChildren(image);
+            atlasPreviewShell.hidden = false;
+        }
+        finishExportSession(session, 'Sprite atlas exported');
     } catch (error) {
         console.error(error);
         setNotice(error.message, 'danger');
@@ -493,19 +535,20 @@ const exportFramesZip = async () => {
         return;
     }
     if (!beginExport()) return;
+    const session = beginExportSession();
     try {
-        const { frames } = await captureFrames();
+        const { frames } = await captureFrames(session.recipe, session.options);
         const zip = new JSZip();
         const blobs = await Promise.all(frames.map((frame) => canvasToBlob(frame)));
         blobs.forEach((blob, index) => {
             zip.file(`frame-${String(index).padStart(3, '0')}.png`, blob);
         });
-        zip.file('recipe.json', JSON.stringify(baseRecipe, null, 2));
+        zip.file('recipe.json', JSON.stringify(session.recipe, null, 2));
         const blob = await zip.generateAsync({ type: 'blob' });
         const url = URL.createObjectURL(blob);
-        downloadUrl(url, `frames-${exportName()}-${timestamp()}.zip`);
+        downloadUrl(url, `frames-${exportName(session.recipe)}-${timestamp()}.zip`);
         releaseAfterDownload(url);
-        setNotice('PNG sequence exported', 'success');
+        finishExportSession(session, 'PNG sequence exported');
     } catch (error) {
         console.error(error);
         setNotice(error.message, 'danger');
@@ -520,16 +563,28 @@ const exportGif = async () => {
         return;
     }
     if (!beginExport()) return;
+    const session = beginExportSession();
 
     let gif;
     let watchdog;
     const finish = () => {
         window.clearTimeout(watchdog);
+        if (gif) {
+            // gif.js keeps its worker pool alive after 'finished'; terminate the
+            // workers and drop the copied frame data so repeated exports do not
+            // accumulate idle workers and pixel buffers.
+            [...gif.freeWorkers, ...gif.activeWorkers].forEach((worker) => worker.terminate());
+            gif.freeWorkers.length = 0;
+            gif.activeWorkers.length = 0;
+            gif.frames.length = 0;
+            gif.imageParts = null;
+            gif = null;
+        }
         endExport();
     };
 
     try {
-        const { frames, fps } = await captureFrames();
+        const { frames, fps } = await captureFrames(session.recipe, session.options);
         setNotice('Encoding transparent GIF…');
         gif = new GIF({
             workers: 2,
@@ -547,9 +602,9 @@ const exportGif = async () => {
         gif.on('finished', (blob) => {
             try {
                 const url = URL.createObjectURL(blob);
-                downloadUrl(url, `loop-${exportName()}-${timestamp()}.gif`);
+                downloadUrl(url, `loop-${exportName(session.recipe)}-${timestamp()}.gif`);
                 releaseAfterDownload(url);
-                setNotice('Transparent GIF exported', 'success');
+                finishExportSession(session, 'Transparent GIF exported');
             } finally {
                 finish();
             }
@@ -659,6 +714,13 @@ seedInput.addEventListener('keydown', (event) => {
     if (event.key === 'Enter') generateFromControls();
 });
 replayButton.addEventListener('click', resetPlayback);
+// The preview quantizes to the export frame count; a change here re-quantizes
+// the loop immediately, even while playback is paused.
+frameCountSelect.addEventListener('change', () => {
+    lastRenderedTime = Number.NaN;
+    lastProgressStep = -1;
+    lastStageText = '';
+});
 pauseButton.addEventListener('click', () => {
     if (playing) {
         frozenTime = Math.min((performance.now() - startedAt) / 1000, activeEffect.duration);

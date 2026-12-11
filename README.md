@@ -42,7 +42,7 @@ Everything is rendered locally with the Canvas 2D API. There is no account, back
 - **48 formation options** — 16 for each of the Impact, Barrier, and Aura families. Each selects a distinct matching motif and its detail geometry; two additional motifs are available from the motif selector.
 - **10 elemental palettes** — Fire, Frost, Nature, Earth, Storm, Arcane, Shadow, Radiance, Blood, and Tide.
 - **Fine-grained direction** — combine formations, geometries, traces, particle shapes, flow, and temporal style.
-- **Live pixel preview** — restart or pause a complete cycle.
+- **Live pixel preview** — restart or pause a complete cycle; the preview steps through exactly the frames selected for export, so what you see is what the atlas, PNG sequence, and GIF contain.
 - **Resolution-aware rendering** — export square frames at 128, 160, 192, or 256 pixels without smoothing.
 - **Three export workflows** — download a sprite atlas, a zipped PNG sequence with recipe metadata, or a looping transparent GIF.
 - **No build tooling** — plain HTML, CSS, and JavaScript modules are enough to run and deploy the app.
@@ -119,7 +119,7 @@ flowchart LR
     F --> G[Atlas / ZIP / GIF]
 ```
 
-`createEffectRecipe()` turns a seed and the high-level controls into a complete recipe. `AbilityEffect` clones that recipe, builds deterministic pixel details, and draws any point in the animation timeline. The loop renderer uses periodic motion for all motifs, while the export path samples exactly one cycle at `frameIndex / frameCount`. The preview and downloaded frames use the same renderer. Older one-shot recipes can still use the original renderer by setting `looping: false`.
+`createEffectRecipe()` turns a seed and the high-level controls into a complete recipe. `AbilityEffect` clones that recipe, builds deterministic pixel details, and draws any point in the animation timeline. The loop renderer uses periodic motion for all motifs, while the export path samples exactly one cycle at `frameIndex / frameCount`. The preview and downloaded frames use the same renderer, and the preview quantizes playback to the selected frame count, so every previewed frame is one of the exported frames. Each export snapshots the recipe and export options when it starts: changing settings mid-export never mixes two configurations into one file, and the app tells you to export again for the new settings. Older one-shot recipes can still use the original renderer by setting `looping: false`.
 
 ## Renderer API
 
