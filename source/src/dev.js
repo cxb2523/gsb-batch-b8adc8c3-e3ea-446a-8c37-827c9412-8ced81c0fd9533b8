@@ -109,4 +109,52 @@ window.abyssal = {
     b.unmap(); b.destroy();
     return btoa(s);
   },
+  // ------------------------------------------------------------- wave simulation test hooks (dev/test only)
+  // whether the simulated sea is in use, and the loop the simulation time wraps at
+  waveInfo: () => ({ active: !!wave, hasTextures: !!tWD, wloop: WLOOP, wspd: WSPD }),
+  waveTimeGet: () => F[TIME],
+  waveTimeSet: (t) => { F[TIME] = t; },
+  // runs n simulation steps (the same passes a frame runs) without drawing, advancing the scene clock by dt seconds
+  // each step as the frame loop does (dt = 0 renders the current instant repeatedly, e.g. for exact-time comparisons),
+  // and lets the GPU finish each batch
+  waveSimStep: async (n = 1, dt = 1 / 30, batch = 64) => {
+    if (!wave) return { ok: false, reason: 'no wave simulation' };
+    let err = null;
+    const onErr = (ev) => { err = ev.error.message; };
+    device.addEventListener('uncapturederror', onErr);
+    try {
+      for (let i = 0; i < n; i += batch) {
+        const e = device.createCommandEncoder(), c = e.beginComputePass();
+        for (let k = 0; k < Math.min(batch, n - i); k++) { F[TIME] += dt; wave.sim(c); }
+        c.end(); Q.submit([e.finish()]);
+      }
+      await Q.onSubmittedWorkDone();
+    } finally { device.removeEventListener('uncapturederror', onErr); }
+    return { ok: !err, err };
+  },
+  // reads a small grid of texels (all cascade layers, base mip) back from a wave texture: 'd' displacement tWD, 's' slopes tWS
+  waveReadback: async (which = 'd', grid = 16) => {
+    if (!tWD) return { ok: false, reason: 'no wave textures' };
+    const tex = which === 's' ? tWS : tWD, n = Math.min(grid, WN);
+    const bpr = Math.ceil((n * 8) / 256) * 256; // WebGPU: bytesPerRow must be a multiple of 256
+    const b = device.createBuffer({ size: bpr * n * WC, usage: BU.MAP_READ | BU.COPY_DST });
+    const e = device.createCommandEncoder();
+    e.copyTextureToBuffer({ texture: tex }, { buffer: b, bytesPerRow: bpr, rowsPerImage: n }, [n, n, WC]);
+    Q.submit([e.finish()]);
+    await b.mapAsync(GPUMapMode.READ);
+    const raw = new Uint16Array(b.getMappedRange().slice(0)); // copy out before unmap
+    b.unmap(); b.destroy();
+    // half-float -> number (the values are small, so the simple half conversion keeps full relative accuracy)
+    const f16 = (u) => {
+      const s = (u >> 15) & 1, e = (u >> 10) & 0x1f, m = u & 0x3ff;
+      if (e === 31) return m ? NaN : (s ? -Infinity : Infinity); // half NaN / Inf must stay non-finite
+      const v = e === 0 ? m / 1024 * 2 ** -14 : (1 + m / 1024) * 2 ** (e - 15);
+      return s ? -v : v;
+    };
+    const u16PerRow = bpr / 2, layers = [];
+    for (let l = 0; l < WC; l++) { const a = []; const base = l * u16PerRow * n; for (let y = 0; y < n; y++) for (let x = 0; x < n * 4; x++) a.push(f16(raw[base + y * u16PerRow + x])); layers.push(a); }
+    return { ok: true, n, layers };
+  },
+  // the last measured GPU frame time (ms) and current render size, for frame-cost checks
+  perfInfo: () => ({ gpuMs: F[GPU], w: W, h: H, time: F[TIME] }),
 };

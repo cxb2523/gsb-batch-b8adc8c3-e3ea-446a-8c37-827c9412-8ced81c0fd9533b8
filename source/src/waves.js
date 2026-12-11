@@ -223,49 +223,92 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 // wave: what the frame needs (main.js) - sim(compute pass) runs the simulation, then pipe, vb, ib, n draw the surface
 let wave = null;
 if (GFX[7]) {
-  // (a browser that cannot build this leaves the flat surface in place)
+  // A device that cannot build or run any part of this must keep playing on the flat surface. One error scope wraps
+  // the whole startup, including a full end-to-end run of every pass below, so a failure at runtime (a bind group a
+  // driver rejects, a storage write it cannot make, not just a shader that will not compile) is caught here, before
+  // the frame loop ever touches these resources: the setting is turned off and the page reloaded, and until then
+  // `wave` stays null, so no half-built surface or stale texture is ever drawn.
   device.pushErrorScope('validation');
-  // (a build that fails asynchronously is made once more the plain way, which reports it to the error scope above)
-  const cp = (code) => { const d = { layout: 'auto', compute: { module: mod(code), entryPoint: 'main' } }; return CP(d).catch(() => device.createComputePipeline(d)); };
-  const dW = { layout: pl0,
-    vertex: { module: mod(surfW(1)), entryPoint: 'vs', buffers: [{ arrayStride: 8, attributes: [A(0, 0, 'float32x2')] }] },
-    fragment: { entryPoint: 'fs', targets: [{ format: HDR }] },
-    primitive: { topology: 'triangle-list', cullMode: 'none' },
-    depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' }, multisample: { count: AA } };
-  dW.fragment.module = dW.vertex.module;
-  const [pInit, pEvo, pRows, pCols, pMipW, pipe] = await Promise.all([cp(W_WINIT), cp(W_WEVO), cp(W_WROWS), cp(W_WCOLS), cp(W_WMIP), RP(dW).catch(() => device.createRenderPipeline(dW))]);
-  const bytes = WN * WN * WC * 16, sb = () => device.createBuffer({ size: bytes, usage: BU.STORAGE });
-  const h0 = sb(), sA = sb(), sB = sb(), tA = sb(), tB = sb();
-  // The sea: a 6.5 m/s wind over 15 km of water (waves some 13 m long, under half a metre high) and a swell of 0.5 m,
-  // 45 m long, from another quarter. Kept low: the creatures and the camera stop a little under the level surface.
-  const WS = new Float32Array(28), uS = device.createBuffer({ size: 112, usage: BU.UNIFORM | BU.COPY_DST });
-  for (let c = 0; c < WC; c++) { WS[c] = WL[c]; WS[4 + c] = c ? 12 * PI / WL[c] : PI / WL[c]; WS[8 + c] = c < WC - 1 ? 12 * PI / WL[c + 1] : PI * WN / WL[c] * 0.98; }
-  WS.set([6.5, 2.06, 15000, 3.3, 0.5, 1.64, sqrt(9.81 * TAU / 45), 30, 1.1, 0.0012, WLOOP, 1, 0, 0, 0, 1], 12);
-  Q.writeBuffer(uS, 0, WS);
-  const MIPS = WLOG + 1, lvl = (t, m) => t.createView({ dimension: '2d-array', baseMipLevel: m, mipLevelCount: 1 });
-  const bg = (p, list) => device.createBindGroup({ layout: p.getBindGroupLayout(0), entries: list.map((r, i) => ({ binding: i, resource: r.size ? { buffer: r } : r })) });
-  const bInit = bg(pInit, [uS, h0]), bEvo = bg(pEvo, [uS, h0, sA, sB]), bRows = bg(pRows, [sA, sB, tA, tB]), bCols = bg(pCols, [tA, tB, lvl(tWD, 0), lvl(tWS, 0)]);
-  const bMip = []; for (let m = 1; m < MIPS; m++) bMip.push(bg(pMipW, [lvl(tWD, m - 1), lvl(tWS, m - 1), lvl(tWD, m), lvl(tWS, m)]));
-  { const e = device.createCommandEncoder(), c = e.beginComputePass(); c.setPipeline(pInit); c.setBindGroup(0, bInit); c.dispatchWorkgroups(WN / 16, WN / 16, WC); c.end(); Q.submit([e.finish()]); }
-  // The surface: rings around the camera, each a tenth wider than the one inside it (0.3 m .. 330 m), and a last one
-  // that the shader throws out to the horizon. Each vertex is its place from the camera, in metres.
-  const SEG = 128, RING = 72, V = new Float32Array(SEG * RING * 2), I = new Uint16Array(SEG * (RING - 1) * 6);
-  for (let j = 0, o = 0; j < RING; j++) { const r = j === RING - 1 ? 1e6 : j ? 0.3 * 1.105 ** j : 0; for (let i = 0; i < SEG; i++) { const a = i / SEG * TAU; V[o++] = cos(a) * r; V[o++] = sin(a) * r; } }
-  for (let j = 0, o = 0; j < RING - 1; j++) for (let i = 0; i < SEG; i++) { const a = j * SEG + i, b = j * SEG + (i + 1) % SEG; I.set([a, b, a + SEG, b, b + SEG, a + SEG], o); o += 6; }
-  const vb = device.createBuffer({ size: V.byteLength, usage: BU.VERTEX | BU.COPY_DST }), ib = device.createBuffer({ size: I.byteLength, usage: BU.INDEX | BU.COPY_DST });
-  Q.writeBuffer(vb, 0, V); Q.writeBuffer(ib, 0, I);
-  const T = new Float32Array(1);
-  const sim = (c) => {
-    T[0] = F[TIME] * WSPD % WLOOP; Q.writeBuffer(uS, 96, T);
-    c.setPipeline(pEvo); c.setBindGroup(0, bEvo); c.dispatchWorkgroups(WN / 16, WN / 16, WC);
-    c.setPipeline(pRows); c.setBindGroup(0, bRows); c.dispatchWorkgroups(WN, 1, WC);
-    c.setPipeline(pCols); c.setBindGroup(0, bCols); c.dispatchWorkgroups(WN, 1, WC);
-    c.setPipeline(pMipW);
-    for (let k = 1; k < MIPS; k++) { const s = Math.ceil((WN >> k) / 8); c.setBindGroup(0, bMip[k - 1]); c.dispatchWorkgroups(s, s, WC); }
+  // An async build that fails is retried the plain way. The retry runs in its own scope so the validation error the
+  // failed promise already reported is swallowed here instead of leaking into the startup scope below (a leak would
+  // make a healthy device take the flat fallback). The promise then rejects, which the try/catch turns into giveUp.
+  const scoped = (make, makeSync) => make().catch(() => new Promise((resolve, reject) => {
+    device.pushErrorScope('validation');
+    let p; try { p = makeSync(); } catch (e) { device.popErrorScope(); reject(e); return; }
+    device.popErrorScope().then((e) => { if (e) reject(new Error(e.message)); else resolve(p); }, reject);
+  }));
+  const cp = (code) => { const d = { layout: 'auto', compute: { module: mod(code), entryPoint: 'main' } }; return scoped(() => CP(d), () => device.createComputePipeline(d)); };
+  const rp = (d) => scoped(() => RP(d), () => device.createRenderPipeline(d));
+  // The flat fallback: persist the flat surface and reload. The reload rebuilds every shader without the wave paths,
+  // so no state from the failed simulation survives, and the game continues normally. Anything that throws before this
+  // returns (an out-of-memory buffer, a rejected pipeline) lands here as well.
+  // The two __waveTest branches are seams for the offscreen test build (dev.html) only: the test driver sets them to
+  // force a failure and to observe the fallback without the reload loop a test page cannot survive. A normal page
+  // never defines the object, so both are inert in the shipped game.
+  const WT2 = (typeof __waveTest === 'object' && __waveTest) || null;
+  const giveUp = (e) => {
+    console.warn('waves: ' + ((e && e.message) || e));
+    try { const a = (localStorage.abyssalGfx || '').split(','); while (a.length <= 7) a.push(''); a[7] = 0; localStorage.abyssalGfx = a.join(); } catch {}
+    if (WT2) { WT2.fellBack = ((e && e.message) || String(e)); return null; } // test mode: stay on the flat surface, no reload
+    try { location.reload(); } catch {}
+    return new Promise(() => {}); // park this script: nothing past the failure may run
   };
-  const err = await device.popErrorScope();
-  if (err) {
-    console.warn('waves: ' + err.message);
-    try { const a = (localStorage.abyssalGfx || '').split(','); while (a.length < 8) a.push(''); a[7] = 0; localStorage.abyssalGfx = a.join(); location.reload(); await new Promise(() => {}); } catch {}
-  } else wave = { sim, pipe, vb, ib, n: I.length };
+  try {
+    const dW = { layout: pl0,
+      vertex: { module: mod(surfW(1)), entryPoint: 'vs', buffers: [{ arrayStride: 8, attributes: [A(0, 0, 'float32x2')] }] },
+      fragment: { entryPoint: 'fs', targets: [{ format: HDR }] },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' }, multisample: { count: AA } };
+    dW.fragment.module = dW.vertex.module;
+    const [pInit, pEvo, pRows, pCols, pMipW, pipe] = await Promise.all([cp(W_WINIT), cp(W_WEVO), cp(W_WROWS), cp(W_WCOLS), cp(W_WMIP), rp(dW)]);
+    if (!pipe) throw new Error('surface pipeline unavailable');
+    if (WT2 && WT2.forceFail) throw new Error('forced wave failure (test)');
+    const bytes = WN * WN * WC * 16, sb = () => device.createBuffer({ size: bytes, usage: BU.STORAGE });
+    const h0 = sb(), sA = sb(), sB = sb(), tA = sb(), tB = sb();
+    // The sea: a 6.5 m/s wind over 15 km of water (waves some 13 m long, under half a metre high) and a swell of 0.5 m,
+    // 45 m long, from another quarter. Kept low: the creatures and the camera stop a little under the level surface.
+    const WS = new Float32Array(28), uS = device.createBuffer({ size: 112, usage: BU.UNIFORM | BU.COPY_DST });
+    for (let c = 0; c < WC; c++) { WS[c] = WL[c]; WS[4 + c] = c ? 12 * PI / WL[c] : PI / WL[c]; WS[8 + c] = c < WC - 1 ? 12 * PI / WL[c + 1] : PI * WN / WL[c] * 0.98; }
+    WS.set([6.5, 2.06, 15000, 3.3, 0.5, 1.64, sqrt(9.81 * TAU / 45), 30, 1.1, 0.0012, WLOOP, 1, 0, 0, 0, 1], 12);
+    Q.writeBuffer(uS, 0, WS);
+    const MIPS = WLOG + 1, lvl = (t, m) => t.createView({ dimension: '2d-array', baseMipLevel: m, mipLevelCount: 1 });
+    const bg = (p, list) => device.createBindGroup({ layout: p.getBindGroupLayout(0), entries: list.map((r, i) => ({ binding: i, resource: r.size ? { buffer: r } : r })) });
+    const bInit = bg(pInit, [uS, h0]), bEvo = bg(pEvo, [uS, h0, sA, sB]), bRows = bg(pRows, [sA, sB, tA, tB]), bCols = bg(pCols, [tA, tB, lvl(tWD, 0), lvl(tWS, 0)]);
+    const bMip = []; for (let m = 1; m < MIPS; m++) bMip.push(bg(pMipW, [lvl(tWD, m - 1), lvl(tWS, m - 1), lvl(tWD, m), lvl(tWS, m)]));
+    // The surface: rings around the camera, each a tenth wider than the one inside it (0.3 m .. 330 m), and a last one
+    // that the shader throws out to the horizon. Each vertex is its place from the camera, in metres.
+    const SEG = 128, RING = 72, V = new Float32Array(SEG * RING * 2), I = new Uint16Array(SEG * (RING - 1) * 6);
+    for (let j = 0, o = 0; j < RING; j++) { const r = j === RING - 1 ? 1e6 : j ? 0.3 * 1.105 ** j : 0; for (let i = 0; i < SEG; i++) { const a = i / SEG * TAU; V[o++] = cos(a) * r; V[o++] = sin(a) * r; } }
+    for (let j = 0, o = 0; j < RING - 1; j++) for (let i = 0; i < SEG; i++) { const a = j * SEG + i, b = j * SEG + (i + 1) % SEG; I.set([a, b, a + SEG, b, b + SEG, a + SEG], o); o += 6; }
+    const vb = device.createBuffer({ size: V.byteLength, usage: BU.VERTEX | BU.COPY_DST }), ib = device.createBuffer({ size: I.byteLength, usage: BU.INDEX | BU.COPY_DST });
+    Q.writeBuffer(vb, 0, V); Q.writeBuffer(ib, 0, I);
+    const T = new Float32Array(1);
+    // runSim runs every pass the frame's surface and its underwater light depend on, at a given displayed time. The
+    // time uniform is the only per-frame input; every buffer, texture view and bind group above is made once and
+    // reused, so a frame allocates nothing here and GPU memory cannot grow as the sea runs or as settings are applied
+    // (each a reload). It deliberately takes the time as an argument: F (main.js) is still in its dead zone while this
+    // file loads, so the startup validation below must be able to run the passes without it.
+    const runSim = (c, time) => {
+      T[0] = time; Q.writeBuffer(uS, 96, T);
+      c.setPipeline(pEvo); c.setBindGroup(0, bEvo); c.dispatchWorkgroups(WN / 16, WN / 16, WC);
+      c.setPipeline(pRows); c.setBindGroup(0, bRows); c.dispatchWorkgroups(WN, 1, WC);
+      c.setPipeline(pCols); c.setBindGroup(0, bCols); c.dispatchWorkgroups(WN, 1, WC);
+      c.setPipeline(pMipW);
+      for (let k = 1; k < MIPS; k++) { const s = Math.ceil((WN >> k) / 8); c.setBindGroup(0, bMip[k - 1]); c.dispatchWorkgroups(s, s, WC); }
+    };
+    const sim = (c) => runSim(c, F[TIME] * WSPD % WLOOP);
+    // End-to-end validation before the first frame: build the initial spectrum and run one complete simulation
+    // (spectrum, both FFT passes, every mip of both textures) exactly as the frame loop will. A pass the device
+    // cannot execute reports to the scope below and takes the flat fallback; success means every frame repeats work
+    // that has already run cleanly once, so the simulation cannot stop half-way later and leave a frozen surface.
+    { const e = device.createCommandEncoder(), c = e.beginComputePass();
+      c.setPipeline(pInit); c.setBindGroup(0, bInit); c.dispatchWorkgroups(WN / 16, WN / 16, WC);
+      runSim(c, 0); c.end(); Q.submit([e.finish()]); }
+    const err = await device.popErrorScope();
+    if (err) await giveUp(err);
+    else wave = { sim, pipe, vb, ib, n: I.length };
+  } catch (e) {
+    await device.popErrorScope().catch(() => {}); // balance the startup scope whatever the failure was
+    await giveUp(e);
+  }
 }

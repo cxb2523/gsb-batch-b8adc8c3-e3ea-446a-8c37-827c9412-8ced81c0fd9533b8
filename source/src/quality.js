@@ -56,9 +56,15 @@ const VIEWD = [80, 105, 135][GFX[0]], RESQ = [0, 0.5, 0.75, 1][GFX[1]];
 const ANISOS = [1, 2, 4, 8, 16], anisoTop = 2 - LV;
 let anisoAuto = GFX[9] > 4, anisoNow = anisoAuto ? anisoTop : GFX[9];
 const THIN = 4 >> GFX[2], SHADOW = 1024 << GFX[3], AA = GFX[4] ? 4 : 1, WATER = LV > 1 ? 256 : 512, RAYN = [2, 12, 34][GFX[5]], CSN = [0, 8, 24][GFX[6]];
-// the simulated waves (waves.js): WC cascades of WN x WN samples (WN = 2 ^ WLOG), patches of WL metres, a sea that
-// repeats after WLOOP seconds and runs at WSPD of its real speed (calmer light on the ground)
-const WN = 128, WLOG = 7, WC = 3, WL = [89, 17.3, 3.7], WLOOP = 600, WSPD = 0.6;
+// the simulated waves (waves.js): WC cascades of WN x WN samples (WN = 2 ^ WLOG), patches of WL metres. The
+// spectrum's frequencies are quantised in waves.js to a whole number of cycles over one loop, so any loop length is
+// exactly periodic at its own wrap. WLOOP is set to one period of the slowest wave the largest cascade keeps,
+// 226.2 s of simulated time, i.e. 226.2 / WSPD seconds on the clock: the shortest loop that is still a whole number
+// of every mode's period. A shorter loop also keeps the largest phase the shaders evaluate (w * time) small, which
+// leaves comfortable headroom in f32 precision over a run of many minutes instead of carrying phases of tens of
+// thousands of radians as the old arbitrary 600 s loop did. WSPD only scales the displayed time, so expressing the
+// loop in simulated seconds this way keeps it correct whatever the speed.
+const WN = 128, WLOG = 7, WC = 3, WL = [89, 17.3, 3.7], WSPD = 0.6, WLOOP = 226.2 / WSPD;
 // World settings (the menu's World panel, with the water above): localStorage.abyssalWorld = "creatures,time,colours".
 //   creatures 0 few (half as many), 1 medium, 2 many (twice as many); with few of them to eat, health drains half as fast
 //   time      0 morning, 1 noon, 2 evening, 3 night: what the sun's light (sun), the water's own (sky) and the sky seen

@@ -91,8 +91,10 @@ const tDetail = tex(1024, 1024, 'rgba8unorm', TU.RENDER_ATTACHMENT | TU.TEXTURE_
 const VOLN = WIN * TILE / 2; // the loaded window at half resolution
 const tVol = tex(VOLN, NY / 2, 'rg8unorm', TU.TEXTURE_BINDING | TU.COPY_DST, { d: VOLN });
 const tMap = tex(512, 512, 'rgba8unorm', TU.TEXTURE_BINDING | TU.COPY_DST);
-// the simulated waves (waves.js fills them; every scene shader reads them for the light they focus): a layer for a cascade
-const wtex = () => (GFX[7] ? device.createTexture({ size: [WN, WN, WC], format: HDR, mipLevelCount: WLOG + 1, usage: TU.TEXTURE_BINDING | TU.STORAGE_BINDING }) : null), tWD = wtex(), tWS = wtex();
+// the simulated waves (waves.js fills them; every scene shader reads them for the light they focus): a layer for a
+// cascade. COPY_SRC is added only for the offscreen test build so dev.js can read the textures back; a normal page
+// creates them with exactly the two usages the render needs.
+const wtex = () => (GFX[7] ? device.createTexture({ size: [WN, WN, WC], format: HDR, mipLevelCount: WLOG + 1, usage: TU.TEXTURE_BINDING | TU.STORAGE_BINDING | (OFF ? TU.COPY_SRC : 0) }) : null), tWD = wtex(), tWS = wtex();
 
 // (after the 60 floats of the scene: two vec4 for each creature that casts a shadow, see critSh in shaders.js)
 const UB = new Float32Array(60 + CSN * 8), UBS = new Float32Array(60 + CSN * 8);
