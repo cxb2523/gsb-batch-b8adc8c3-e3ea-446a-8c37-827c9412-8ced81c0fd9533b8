@@ -1,0 +1,362 @@
+import GUI from "../../vendor/lil-gui/lil-gui.esm.min.js";
+import { getPreset } from "../physics/presets.js";
+import { SCHEMA } from "../settings.js";
+import { createIcon, setIcon } from "./icons.js";
+
+/** @typedef {import('../settings.js').Settings} Settings */
+/** @typedef {import('../settings.js').SettingKey} SettingKey */
+/** @typedef {import('../settings.js').Field} Field */
+
+/**
+ * Buttons in the panel's title bar; every other action is in the toolbar or top bar.
+ *
+ * @typedef {object} PanelActions
+ * @property {() => void} resetSettings
+ */
+
+/**
+ * @typedef {object} ControlPanel
+ * @property {() => void} refresh Re-reads every value from the settings object.
+ * @property {(visible: boolean) => void} setVisible
+ * @property {() => boolean} isVisible
+ */
+
+/**
+ * Builds the settings panel from {@link SCHEMA}.
+ *
+ * @param {Settings} settings Edited in place.
+ * @param {PanelActions} actions
+ * @param {(key: SettingKey) => void} onChange
+ * @returns {ControlPanel}
+ */
+export function createControlPanel(settings, actions, onChange) {
+	const gui = new GUI({ title: "Settings", width: 300 });
+	gui.domElement.id = "settings-panel";
+
+	/**
+	 * @param {GUI} folder
+	 * @param {SettingKey} key
+	 */
+	const add = (folder, key) => {
+		const field = /** @type {Field} */ (SCHEMA[key]);
+		const controller = addField(folder, key, field);
+		if (field.hint) controller.domElement.title = field.hint;
+		return controller;
+	};
+
+	/**
+	 * @param {GUI} folder
+	 * @param {SettingKey} key
+	 * @param {Field} field
+	 */
+	const addField = (folder, key, field) => {
+		switch (field.type) {
+			case "number": {
+				const c = folder.add(settings, key, field.min, field.max, field.step);
+				if (field.step === undefined) c.decimals(4);
+				return c.name(field.label);
+			}
+			case "enum":
+				// lil-gui wants { label: value }.
+				return folder
+					.add(
+						settings,
+						key,
+						Object.fromEntries(
+							Object.entries(field.options).map(([v, label]) => [label, v]),
+						),
+					)
+					.name(field.label);
+			case "boolean":
+				return folder.add(settings, key).name(field.label);
+			case "color":
+				return folder.addColor(settings, key).name(field.label);
+		}
+	};
+
+	// Reset sits in the title bar (Randomize is the dice in the toolbar). The title is
+	// itself a button (it folds the panel), so Reset goes next to it, not inside it.
+	const headerActions = document.createElement("div");
+	headerActions.className = "panel-actions";
+	/**
+	 * @param {keyof PanelActions} action
+	 * @param {string} text
+	 * @param {string} label
+	 * @param {string} hint
+	 */
+	const headerButton = (action, text, label, hint) => {
+		const el = document.createElement("button");
+		el.type = "button";
+		el.className = "panel-action";
+		el.textContent = text;
+		el.setAttribute("aria-label", label);
+		el.title = hint;
+		el.addEventListener("click", () => actions[action]());
+		headerActions.append(el);
+	};
+	headerButton(
+		"resetSettings",
+		"Reset",
+		"Reset settings",
+		"Reset settings: put every setting back to its default, keeping the settings the current scenario needs (such as Barnes–Hut for the big galaxies).",
+	);
+	gui.$title.after(headerActions);
+
+	const create = gui.addFolder("New planets");
+	add(create, "mass");
+	add(create, "color");
+	add(create, "randomColors");
+	add(create, "tapToOrbit");
+
+	// Everyday settings first; how the physics is computed last.
+	const motion = gui.addFolder("Motion");
+	add(motion, "speed");
+	add(motion, "drag");
+
+	// What touching bodies do: chances of merging and bouncing, and the rest (shown,
+	// not edited) pass through.
+	const collisions = gui.addFolder("Collisions");
+	add(collisions, "mergeChance");
+	add(collisions, "bounceChance");
+	const restitution = add(collisions, "restitution");
+	const derived = { passThrough: 0 };
+	const passThrough = collisions
+		.add(derived, "passThrough", 0, 1, 0.05)
+		.name("Pass through")
+		.disable();
+	passThrough.domElement.title =
+		"Chance that touching bodies pass through each other: whatever the merge and bounce chances leave.";
+
+	const view = gui.addFolder("View");
+	add(view, "trailLength");
+	add(view, "background");
+	add(view, "showPreview");
+	add(view, "follow");
+	add(view, "showHud");
+
+	const sound = gui.addFolder("Sound");
+	add(sound, "sound");
+	add(sound, "musicVolume");
+	add(sound, "effectsVolume");
+
+	// Each setting right after the one it depends on (shown only when it applies).
+	const accuracy = gui.addFolder("Accuracy & performance");
+	add(accuracy, "integrator");
+	add(accuracy, "timeStep");
+	add(accuracy, "adaptive");
+	const maxSubsteps = add(accuracy, "maxSubsteps");
+	add(accuracy, "solver");
+	const theta = add(accuracy, "theta");
+	const quadTree = add(accuracy, "showQuadTree");
+
+	const updateVisibility = () => {
+		const tree = settings.solver !== "direct"; // Barnes–Hut, or Auto with many bodies
+		theta.show(tree);
+		quadTree.show(tree);
+		restitution.show(settings.bounceChance > 0);
+		derived.passThrough = Math.max(
+			0,
+			Math.round((1 - settings.mergeChance - settings.bounceChance) * 1e6) / 1e6,
+		);
+		passThrough.updateDisplay();
+		maxSubsteps.show(settings.adaptive);
+	};
+	updateVisibility();
+
+	gui.onChange(({ property }) => {
+		if (typeof property !== "string" || !Object.hasOwn(SCHEMA, property)) return;
+		updateVisibility();
+		onChange(/** @type {SettingKey} */ (property));
+	});
+
+	return {
+		refresh() {
+			for (const controller of gui.controllersRecursive()) controller.updateDisplay();
+			updateVisibility();
+		},
+		setVisible(visible) {
+			gui.show(visible);
+		},
+		isVisible() {
+			return !gui._hidden;
+		},
+	};
+}
+
+/**
+ * @typedef {object} ToolbarState
+ * @property {boolean} paused
+ * @property {boolean} settingsOpen
+ * @property {string} add What a click adds: 'planet' or a scenario id.
+ * @property {string} preset The scenario running now.
+ */
+
+/**
+ * @typedef {object} Toolbar
+ * @property {(state: ToolbarState) => void} sync
+ */
+
+/**
+ * @typedef {object} ToolbarHandlers
+ * @property {(action: string) => void} onAction
+ * @property {(id: string) => void} onAdd Choose what clicking in space adds.
+ * @property {(id: string) => void} onStart Replace everything with a scenario.
+ */
+
+/**
+ * Wires the bottom toolbar: `data-action` buttons, and the Scenario
+ * and Add buttons with their menus. Each shows the icon of what it has selected.
+ *
+ * @param {HTMLElement} root
+ * @param {{ scenarios: HTMLElement, add: HTMLElement }} menus
+ * @param {ToolbarHandlers} handlers
+ * @returns {Toolbar}
+ */
+export function bindToolbar(root, menus, handlers) {
+	root.addEventListener("click", (event) => {
+		const target = /** @type {Element} */ (event.target).closest("button");
+		if (!target) return;
+		if (target.dataset.action) handlers.onAction(target.dataset.action);
+	});
+
+	// Scenario menu: every scenario, Empty space included (unlike Clear, it stays
+	// empty when restarted).
+	const restart = root.querySelector('[data-action="restart"]');
+	const scenarioIds = Object.keys(SCHEMA.preset.options);
+	const scenarioItems = menuItems(
+		scenarioIds,
+		(id) => `Start ${nameOf(id)}`,
+		(id) => {
+			handlers.onStart(id);
+			menus.scenarios.hidePopover();
+		},
+	);
+	menus.scenarios.replaceChildren(list(scenarioItems));
+
+	// Add menu: what a click in space adds.
+	const addHint = document.createElement("p");
+	addHint.className = "toolbar-menu__hint";
+	addHint.textContent = matchMedia("(pointer: coarse)").matches
+		? "Tap in space to add it; pull back and release to launch it."
+		: "Click in space to add it; pull back and release to launch it.";
+	const addItems = menuItems(
+		Object.keys(SCHEMA.add.options),
+		(id) => `Add ${addNameOf(id)}`,
+		(id) => {
+			handlers.onAdd(id);
+			menus.add.hidePopover();
+		},
+		addNameOf,
+	);
+	menus.add.replaceChildren(addHint, list(addItems));
+
+	const scenarioButton = buttonParts(root.querySelector("#scenario-button"));
+	const addButton = buttonParts(root.querySelector("#add-button"));
+	const pause = root.querySelector('[data-action="pause"]');
+	const settings = root.querySelector('[data-action="settings"]');
+
+	return {
+		sync({ paused, settingsOpen, add, preset }) {
+			scenarioButton?.show(preset, `Scenario: ${nameOf(preset)}`);
+			addButton?.show(add, `Add: ${addNameOf(add)}`);
+			if (restart instanceof HTMLElement) {
+				restart.setAttribute("aria-label", `Restart ${nameOf(preset)}`);
+				restart.title = `Restart ${nameOf(preset)}: load it again from the start, with every setting reset (sound and stats stay as they are)`;
+			}
+			for (const [id, item] of scenarioItems)
+				item.setAttribute("aria-current", String(id === preset));
+			for (const [id, item] of addItems)
+				item.setAttribute("aria-current", String(id === add));
+			if (pause) {
+				pause.setAttribute("aria-pressed", String(paused));
+				pause.setAttribute("aria-label", paused ? "Resume" : "Pause");
+			}
+			settings?.setAttribute("aria-expanded", String(settingsOpen));
+		},
+	};
+}
+
+/**
+ * Menu entries: an icon, a name and a one-line description.
+ *
+ * @param {string[]} ids
+ * @param {(id: string) => string} label Accessible name of each entry.
+ * @param {(id: string) => void} onChoose
+ * @param {(id: string) => string} [name]
+ * @returns {Map<string, HTMLButtonElement>}
+ */
+function menuItems(ids, label, onChoose, name = nameOf) {
+	const items = new Map();
+	for (const id of ids) {
+		const item = document.createElement("button");
+		item.type = "button";
+		item.className = "toolbar-menu__item";
+		item.setAttribute("aria-label", label(id));
+		item.title = describe(id);
+		const text = document.createElement("span");
+		text.className = "toolbar-menu__text";
+		const title = document.createElement("span");
+		title.className = "toolbar-menu__name";
+		title.textContent = name(id);
+		const description = document.createElement("span");
+		description.className = "toolbar-menu__description";
+		description.textContent = describe(id);
+		text.append(title, description);
+		item.append(createIcon(id), text);
+		item.addEventListener("click", () => onChoose(id));
+		items.set(id, item);
+	}
+	return items;
+}
+
+/** @param {Map<string, HTMLElement>} items */
+function list(items) {
+	const ul = document.createElement("ul");
+	ul.className = "toolbar-menu__list";
+	for (const item of items.values()) {
+		const li = document.createElement("li");
+		li.append(item);
+		ul.append(li);
+	}
+	return ul;
+}
+
+/**
+ * A menu button's icon, and the name its tooltip and accessible label give.
+ *
+ * @param {Element | null} button
+ */
+function buttonParts(button) {
+	if (!(button instanceof HTMLElement)) return null;
+	const iconSlot = button.querySelector(".menu-button__icon");
+	const icon = createIcon("planet");
+	iconSlot?.prepend(icon);
+	const hint = button.title;
+	return {
+		/** @param {string} id @param {string} ariaLabel */
+		show(id, ariaLabel) {
+			if (icon.dataset.icon !== id) setIcon(icon, id);
+			button.setAttribute("aria-label", ariaLabel);
+			button.title = `${ariaLabel}. ${hint}`;
+		},
+	};
+}
+
+const PLANET = "planet";
+
+/** @param {string} id A scenario id. */
+function nameOf(id) {
+	return getPreset(id).name;
+}
+
+/** @param {string} id 'planet' or a scenario id. */
+function addNameOf(id) {
+	return SCHEMA.add.options[id] ?? nameOf(id);
+}
+
+/** @param {string} id 'planet' or a scenario id. */
+function describe(id) {
+	return id === PLANET
+		? "One planet, with the mass and color set under New planets."
+		: getPreset(id).description;
+}
