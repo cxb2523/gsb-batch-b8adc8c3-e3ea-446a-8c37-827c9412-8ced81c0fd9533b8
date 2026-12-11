@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Bash Fighter</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #0b0d10; color: #e8e6df; font-family: system-ui, sans-serif; }
+      #portal-status { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 24px; }
+      .unreachable h1 { margin: 0 0 8px; font-size: 22px; color: #e8b23c; }
+      .unreachable p { margin: 0 0 20px; opacity: 0.8; }
+      .unreachable button { background: #e8b23c; color: #0b0d10; border: 0; border-radius: 6px; padding: 10px 22px; font-size: 16px; font-weight: 600; cursor: pointer; }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <div id="portal-status"></div>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

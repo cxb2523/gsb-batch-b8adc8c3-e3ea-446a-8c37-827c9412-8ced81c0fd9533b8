@@ -1,0 +1,32 @@
+name: CLA Verify
+
+# Fallback for cla-check.yml. Since 2026-12-03 its pull_request_target runs
+# end in startup_failure for fork PRs, which leaves the required "cla" check
+# missing and blocks every outside merge. This job runs on pull_request
+# (read-only token, no comment), reads CLA-SIGNATURES.md from the PR's own
+# checkout, and reports the same "cla" check name. cla-check.yml still posts
+# the instructions comment whenever it does start.
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+
+permissions:
+  contents: read
+
+jobs:
+  cla:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check for a CLA signature in CLA-SIGNATURES.md
+        env:
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          set -euo pipefail
+          if grep -Fi -- "- @${AUTHOR}: " CLA-SIGNATURES.md | grep -Eiq 'agree.*CLA'; then
+            echo "CLA signed by @$AUTHOR"
+          else
+            echo "No CLA line for @$AUTHOR. Add this line to CLA-SIGNATURES.md:"
+            echo "- @$AUTHOR: I have read and agree to the Bash Fighter CLA (CLA.md)."
+            exit 1
+          fi
