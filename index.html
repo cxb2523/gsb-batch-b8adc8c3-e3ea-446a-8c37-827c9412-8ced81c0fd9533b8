@@ -475,7 +475,7 @@ window.gdLoadFrameDone=gdLoadFrameDone;
 phaseStart(0);
 ensureTimer();
 })();
-</script><div id="errOverlay" role="alert"></div><div id="app"><div id="stage"><canvas id="canvas" width="1920" height="1080"></canvas></div><div id="midbar"><div id="bars"><div class="abrow"><span class="ablabel" id="wasmLabel">WASM</span><div class="abtrack"><div class="abfill" id="wasmFill"></div></div><span class="abpct" id="wasmPct">0%</span></div><div class="abrow"><span class="ablabel" id="dataLabel">DATA</span><div class="abtrack"><div class="abfill" id="dataFill"></div></div><span class="abpct" id="dataPct">0%</span></div></div><div id="bootbars"><div class="abtrack"><div class="abfill" id="bootFill"></div></div><span class="abpct" id="bootPct">0%</span></div><div id="fps"><svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.2" y="2" width="13.6" height="9" rx="1.6" fill="none" stroke="#888" stroke-width="1.4"/><rect x="6.5" y="12" width="3" height="2" fill="#888"/><rect x="4.5" y="14.2" width="7" height="1.3" rx="0.6" fill="#888"/></svg><span id="fpsval">-- fps</span></div><span id="perfval" style="font-size:10px" title="Queue delay is event-to-game polling, not total display latency"></span><button id="fsBtn" type="button">Fullscreen</button><button id="saveBtn" type="button" title="Save game progress and local levels">Save progress</button><button id="clearBtn" type="button" title="Delete saved progress and login">Reset progress</button></div><div id="console"></div></div><script>(function(){var WASM_URL="https://raw.githubusercontent.com/Ale7208/geometry-dash-wasm/main/payload/wasm-523d9362955eba27a8ce64ec.gz";var f=window.fetch;function fixed(r){return r.clone().json().then(function(j){if(WASM_URL&&j&&j.wasm)j.wasm.url=WASM_URL;return new Response(JSON.stringify(j),{status:200,headers:{"Content-Type":"application/json"}});});}async function fetchWithFallback(url,opts){var rawUrl=null;try{var u=new URL(url,document.baseURI);if(u.hostname==='cdn.jsdelivr.net'&&u.pathname.startsWith('/gh/Ale7208/geometry-dash-wasm/')){var path=u.pathname.slice('/gh/Ale7208/geometry-dash-wasm/'.length);rawUrl='https://raw.githubusercontent.com/Ale7208/geometry-dash-wasm/main/'+path;}}catch(e){}var state=window.__gdRawFallbackState||{jsdelivrFailures:0,preferRaw:false};var useRawFirst=state.preferRaw&&rawUrl;var lastErr=null;var jsdFailed=false;if(useRawFirst){try{var r2=await f(rawUrl,opts);if(r2.ok)return r2;lastErr=null;}catch(e){if(e&&e.name==='AbortError')throw e;lastErr=e;}}try{var r=await f(url,opts);if(r.ok){state.jsdelivrFailures=0;state.preferRaw=false;return r;}jsdFailed=true;lastErr=null;}catch(e){if(e&&e.name==='AbortError')throw e;jsdFailed=true;lastErr=e;}var retryable=lastErr!==null||!r.ok||(r.status===0)||r.status===403||r.status===404||r.status===429||(r.status>=500&&r.status<600);if(retryable&&rawUrl){try{var r2=await f(rawUrl,opts);if(r2.ok){if(jsdFailed){state.jsdelivrFailures++;if(state.jsdelivrFailures>=3)state.preferRaw=true;}return r2;}state.jsdelivrFailures++;if(state.jsdelivrFailures>=3)state.preferRaw=true;lastErr=null;}catch(e){if(e&&e.name==='AbortError')throw e;state.jsdelivrFailures++;if(state.jsdelivrFailures>=3)state.preferRaw=true;lastErr=e;}}else if(!retryable){state.jsdelivrFailures=0;state.preferRaw=false;}else{state.jsdelivrFailures++;if(state.jsdelivrFailures>=3)state.preferRaw=true;}if(lastErr)throw lastErr;return r;}window.fetch=function(i,o){var u=typeof i==='string'?i:(i&&i.url)||'';if(u.indexOf('gd_assets.json')<0)return f.apply(this,arguments);var k=new URL(u,document.baseURI).href.split('?')[0];return fetchWithFallback(u,o).then(function(r){if(!r.ok)return r;return fixed(r).then(function(n){var copy=n.clone();if(window.caches)caches.open('gdwasm-assets').then(function(c){return c.put(k,copy);}).catch(function(){});return n;});}).catch(function(e){if(!window.caches)throw e;return caches.open('gdwasm-assets').then(function(c){return c.match(k);}).then(function(r){if(r)return r;throw e;});});};})();</script><script>
+</script><div id="errOverlay" role="alert"></div><div id="app"><div id="stage"><canvas id="canvas" width="1920" height="1080"></canvas></div><div id="midbar"><div id="bars"><div class="abrow"><span class="ablabel" id="wasmLabel">WASM</span><div class="abtrack"><div class="abfill" id="wasmFill"></div></div><span class="abpct" id="wasmPct">0%</span></div><div class="abrow"><span class="ablabel" id="dataLabel">DATA</span><div class="abtrack"><div class="abfill" id="dataFill"></div></div><span class="abpct" id="dataPct">0%</span></div></div><div id="bootbars"><div class="abtrack"><div class="abfill" id="bootFill"></div></div><span class="abpct" id="bootPct">0%</span></div><div id="fps"><svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.2" y="2" width="13.6" height="9" rx="1.6" fill="none" stroke="#888" stroke-width="1.4"/><rect x="6.5" y="12" width="3" height="2" fill="#888"/><rect x="4.5" y="14.2" width="7" height="1.3" rx="0.6" fill="#888"/></svg><span id="fpsval">-- fps</span></div><span id="perfval" style="font-size:10px" title="Queue delay is event-to-game polling, not total display latency"></span><button id="fsBtn" type="button">Fullscreen</button><button id="saveBtn" type="button" title="Save game progress and local levels">Save progress</button><button id="clearBtn" type="button" title="Delete saved progress and login">Reset progress</button></div><div id="console"></div></div><script>(function(){var WASM_URL="https://raw.githubusercontent.com/Ale7208/geometry-dash-wasm/main/payload/wasm-523d9362955eba27a8ce64ec.gz";var f=window.fetch;function fixed(r){return r.clone().json().then(function(j){if(WASM_URL&&j&&j.wasm){var listed=String(j.wasm.url||'').split('/').pop();if(listed){var i=WASM_URL.lastIndexOf('/');if(i>=0)WASM_URL=WASM_URL.slice(0,i+1)+listed;j.wasm.url=WASM_URL;}}return new Response(JSON.stringify(j),{status:200,headers:{"Content-Type":"application/json"}});});}async function fetchWithFallback(url,opts){var rawUrl=null;try{var u=new URL(url,document.baseURI);if(u.hostname==='cdn.jsdelivr.net'&&u.pathname.startsWith('/gh/Ale7208/geometry-dash-wasm/')){var path=u.pathname.slice('/gh/Ale7208/geometry-dash-wasm/'.length);rawUrl='https://raw.githubusercontent.com/Ale7208/geometry-dash-wasm/main/'+path;}}catch(e){}var state=window.__gdRawFallbackState||{jsdelivrFailures:0,preferRaw:false};var useRawFirst=state.preferRaw&&rawUrl;var lastErr=null;var jsdFailed=false;if(useRawFirst){try{var r2=await f(rawUrl,opts);if(r2.ok)return r2;lastErr=null;}catch(e){if(e&&e.name==='AbortError')throw e;lastErr=e;}}try{var r=await f(url,opts);if(r.ok){state.jsdelivrFailures=0;state.preferRaw=false;return r;}jsdFailed=true;lastErr=null;}catch(e){if(e&&e.name==='AbortError')throw e;jsdFailed=true;lastErr=e;}var retryable=lastErr!==null||!r.ok||(r.status===0)||r.status===403||r.status===404||r.status===429||(r.status>=500&&r.status<600);if(retryable&&rawUrl){try{var r2=await f(rawUrl,opts);if(r2.ok){if(jsdFailed){state.jsdelivrFailures++;if(state.jsdelivrFailures>=3)state.preferRaw=true;}return r2;}state.jsdelivrFailures++;if(state.jsdelivrFailures>=3)state.preferRaw=true;lastErr=null;}catch(e){if(e&&e.name==='AbortError')throw e;state.jsdelivrFailures++;if(state.jsdelivrFailures>=3)state.preferRaw=true;lastErr=e;}}else if(!retryable){state.jsdelivrFailures=0;state.preferRaw=false;}else{state.jsdelivrFailures++;if(state.jsdelivrFailures>=3)state.preferRaw=true;}if(lastErr)throw lastErr;return r;}window.fetch=function(i,o){var u=typeof i==='string'?i:(i&&i.url)||'';if(u.indexOf('gd_assets.json')<0)return f.apply(this,arguments);var k=new URL(u,document.baseURI).href.split('?')[0];return fetchWithFallback(u,o).then(function(r){if(!r.ok)return r;return fixed(r).then(function(n){var copy=n.clone();if(window.caches)caches.open('gdwasm-assets').then(function(c){return c.put(k,copy).then(function(){return c.keys();}).then(function(keys){var stale=[];for(var i=0;i<keys.length;i++){var ku=keys[i].url;if(ku!==k&&ku.indexOf(k+'?')===0)stale.push(keys[i]);}for(var j=0;j<stale.length;j++)c.delete(stale[j]);}).catch(function(){});});return n;});}).catch(function(e){if(!window.caches)throw e;return caches.open('gdwasm-assets').then(function(c){return c.match(k);}).then(function(r){if(r)return r;throw e;});});};})();</script><script>
 (function () {
   'use strict';
   var menuOpen = false;
@@ -1172,6 +1172,29 @@ ensureTimer();
     return assetCachePromise;
   }
   var stallMs = 30000;
+  var connectMs = 45000;
+  /* A fetch() that never receives response headers (dead Wi-Fi, captive portal)
+     would otherwise hang for the browser's own multi-minute timeout and look
+     like a frozen loading screen. Give every asset request a connect budget and
+     keep the caller's abort working through a child controller. */
+  function connectSignal(parentSignal) {
+    var controller = new AbortController();
+    var timedOut = false;
+    var timer = setTimeout(function () { timedOut = true; controller.abort(); }, connectMs);
+    function onParentAbort() { clearTimeout(timer); controller.abort(); }
+    if (parentSignal) {
+      if (parentSignal.aborted) onParentAbort();
+      else parentSignal.addEventListener('abort', onParentAbort, { once: true });
+    }
+    return {
+      signal: controller.signal,
+      timedOut: function () { return timedOut; },
+      done: function () {
+        clearTimeout(timer);
+        if (parentSignal) parentSignal.removeEventListener('abort', onParentAbort);
+      }
+    };
+  }
   var verifiedSha256 = Object.create(null);
   function readChunk(reader, timeoutMs) {
     return new Promise(function (resolve, reject) {
@@ -1224,10 +1247,57 @@ ensureTimer();
     });
   }
   function version() { return typeof GD_BUILD_ID === 'string' ? GD_BUILD_ID : 'dev'; }
+  var MANIFEST_TIMEOUT_MS = 20000;
+  function fetchWithTimeout(url, init, ms) {
+    if (typeof AbortController === 'undefined' || !ms) return fetch(url, init);
+    var controller = new AbortController();
+    var timer = setTimeout(function () { controller.abort(); }, ms);
+    var opts = {};
+    for (var key in init) opts[key] = init[key];
+    opts.signal = controller.signal;
+    return fetch(url, opts).then(function (r) {
+      clearTimeout(timer);
+      return r;
+    }, function (e) {
+      clearTimeout(timer);
+      throw e;
+    });
+  }
+  function cachedManifest() {
+    if (!('caches' in window)) return Promise.resolve(null);
+    var key;
+    try { key = new URL('gd_assets.json', document.baseURI).href.split('?')[0]; }
+    catch (e) { return Promise.resolve(null); }
+    // The manifest wrapper stores this key on every successful boot, so it is
+    // also the one copy available with no connection.
+    return caches.match(key).then(function (r) {
+      if (!r) return null;
+      return r.json().catch(function () { return null; });
+    }).catch(function () { return null; });
+  }
   function manifest() {
-    if (!manifestPromise) manifestPromise = fetch('gd_assets.json?v=' + version(), {cache: 'no-cache'})
-      .then(function (r) { if (!r.ok) throw new Error('Asset manifest HTTP ' + r.status); return r.json(); })
-      .then(function (m) { window.gdLoadManifestReady(m); return m; });
+    if (!manifestPromise) {
+      manifestPromise = fetchWithTimeout('gd_assets.json?v=' + version(), {cache: 'no-cache'}, MANIFEST_TIMEOUT_MS)
+        .then(function (r) { if (!r.ok) throw new Error('Asset manifest HTTP ' + r.status); return r.json(); })
+        .catch(function (error) {
+          // Offline or the CDN is unreachable: boot from the manifest saved on
+          // the last complete load instead of hanging or failing outright.
+          return cachedManifest().then(function (m) {
+            if (!m) throw error;
+            m.gdFromCache = true;
+            gdLogSafe('manifest from cache (network unavailable)');
+            return m;
+          });
+        })
+      .then(function (m) {
+        window.__gdManifest = m;
+        window.gdLoadManifestReady(m);
+        return m;
+      })
+      // A failed boot must be retryable: keep the promise rejected only for
+      // this attempt so a later Retry (or an online event) starts cleanly.
+      .catch(function (e) { manifestPromise = null; throw e; });
+    }
     return manifestPromise;
   }
   function report(kind, loaded, total) {
@@ -1249,9 +1319,17 @@ ensureTimer();
       window.gdLoadCacheEvent(entry.url, !!r);
     }
     if (!r) {
-      r = await __gdFetchWithRawFallback(entry.url, {cache: attempt ? 'reload' : 'force-cache', signal: signal}, false);
-      if (!r.ok) throw new Error(entry.url + ': HTTP ' + r.status);
-      if (!r.body) throw new Error('This browser cannot stream game assets.');
+      var conn = connectSignal(signal);
+      try {
+        r = await __gdFetchWithRawFallback(entry.url, {cache: attempt ? 'reload' : 'force-cache', signal: conn.signal}, false);
+        if (!r.ok) throw new Error(entry.url + ': HTTP ' + r.status);
+        if (!r.body) throw new Error('This browser cannot stream game assets.');
+      } catch (e) {
+        if (conn.timedOut()) throw new Error('Connection timed out while fetching ' + name);
+        throw e;
+      } finally {
+        conn.done();
+      }
       if (cache) {
         var put = cache.put(entry.url, r.clone());
         if (put && put.catch) put.catch(function (e) {
@@ -1272,6 +1350,10 @@ ensureTimer();
         if (signal && signal.aborted) throw e;
         if (attempt >= 4) throw e;
         if (retryable && !retryable(e)) throw e;
+        // No connection: backoff cannot help and five rounds take over 20s of
+        // a boot that is already doomed. Surface it so the offline notice and
+        // Retry button appear (the online event re-runs the boot).
+        if (navigator.onLine === false) throw e;
         await new Promise(function (resolve) { setTimeout(resolve, 400 * (attempt + 1)); });
       }
     }
@@ -1371,6 +1453,48 @@ ensureTimer();
       }
     } catch (e) { /* ignore cleanup errors */ }
   }
+  /* Drop any cached chunk whose name is not in the current manifest's "live"
+     set: old wasm payloads, data chunks and loader builds left behind by an
+     earlier version. Called only after the current build has booted, so the
+     kept set is always a complete, working one and the cache cannot accumulate
+     one generation per update. A name in `live` is never removed, which also
+     keeps a file that was just downloaded if cleanup races with a fetch. */
+  async function evictStaleAssetCache(live) {
+    var cache = await assetCache();
+    if (!cache) return;
+    try {
+      var keys = await cache.keys();
+      for (var i = 0; i < keys.length; i++) {
+        var key = keys[i];
+        var url = typeof key === 'string' ? key : key.url;
+        var filename = url.split('/').pop();
+        if (live[filename]) continue;
+        if (/^wasm-[a-f0-9]{20,}\.gz$/.test(filename) ||
+            /^data-[a-f0-9]{20,}\.gz$/.test(filename) ||
+            /^loader-[a-f0-9]{20,}\.gz$/.test(filename)) {
+          await cache.delete(key);
+        }
+      }
+    } catch (e) { /* ignore cleanup errors */ }
+  }
+  function liveAssetNames(m) {
+    var live = Object.create(null);
+    function add(url) {
+      if (!url) return;
+      var name = String(url).split('?')[0].split('/').pop();
+      if (name) live[name] = true;
+    }
+    try {
+      if (m.wasm) add(m.wasm.url);
+      if (m.loader) add(m.loader.url);
+      if (m.data && m.data.chunks) {
+        for (var i = 0; i < m.data.chunks.length; i++) add(m.data.chunks[i].url);
+      }
+    } catch (e) { /* malformed manifest: leave cache untouched */ }
+    var known = false;
+    for (var k in live) { known = true; break; }
+    return known ? live : null;
+  }
   function loadWasmModule(m) {
     if (!wasmModulePromise) wasmModulePromise = retry(async function (attempt) {
       await acquire();
@@ -1380,8 +1504,14 @@ ensureTimer();
       try {
         var r;
         if (typeof DecompressionStream === 'undefined') {
-          r = await __gdFetchWithRawFallback('gd_web.wasm?v=' + version(), {cache: attempt ? 'reload' : 'force-cache'}, false);
-          if (!r.ok) throw new Error('Game WASM HTTP ' + r.status);
+          var wasmConn = connectSignal(undefined);
+          try {
+            r = await __gdFetchWithRawFallback('gd_web.wasm?v=' + version(), {cache: attempt ? 'reload' : 'force-cache', signal: wasmConn.signal}, false);
+            if (!r.ok) throw new Error('Game WASM HTTP ' + r.status);
+          } catch (e) {
+            if (wasmConn.timedOut()) throw new Error('Connection timed out while fetching the game code');
+            throw e;
+          } finally { wasmConn.done(); }
         } else r = await compressedResponse(m.wasm, undefined, attempt);
         var loaded = 0;
         var stream = watchdogStream(r.body, stallMs, function (n) {
@@ -1425,11 +1555,85 @@ ensureTimer();
     }
     loadWasmModule(m).catch(fail);
   }
+  var bootFailed = false;
+  function offlineBootMessage() {
+    return 'You are offline and the game has not finished downloading on this ' +
+      'device yet.\n\nConnect to the internet once and let the game finish ' +
+      'loading; after that it can be opened offline. This page reloads by ' +
+      'itself when the connection comes back.';
+  }
   function fail(e) {
     console.error(e);
+    bootFailed = true;
     var el = document.getElementById('errOverlay');
-    if (el) { el.textContent = 'Could not load the game: ' + e.message + '. Reload to retry; completed chunks stay cached.'; el.classList.add('on'); }
+    var offline = navigator.onLine === false;
+    if (el) {
+      // Replace the whole overlay body so repeated failures cannot pile up
+      // buttons or stale text.
+      while (el.firstChild) el.removeChild(el.firstChild);
+      var msg = document.createElement('div');
+      msg.textContent = offline
+        ? offlineBootMessage()
+        : 'Could not load the game: ' + (e && e.message ? e.message : String(e)) +
+          '\n\nCheck your connection and use Retry; completed chunks stay cached.';
+      el.appendChild(msg);
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = 'Retry';
+      btn.style.cssText = 'display:block;margin-top:10px;font:13px system-ui,sans-serif;' +
+        'padding:8px 14px;border:1px solid #866;border-radius:6px;background:#2b1a1a;color:#fff;cursor:pointer';
+      btn.addEventListener('click', function () {
+        btn.disabled = true;
+        btn.textContent = 'Retrying...';
+        if (window.gdRetryBoot) window.gdRetryBoot();
+      });
+      el.appendChild(btn);
+      el.classList.add('on');
+    }
+    var tip = document.getElementById('gdLoadTip');
+    if (tip) tip.style.display = 'none';
+    // If the connection is down, arm the recovery watcher even though the
+    // startup check saw "online" (the link can drop mid-download). With a live
+    // connection a non-network error must NOT auto-reload — a corrupt asset
+    // would then loop forever — so Retry stays the way out there.
+    if (offline) watchForNetwork();
   }
+  // A boot attempt can fail while the tab is still open (connection dropped
+  // mid-download, CDN hiccup). Recover automatically once the network returns
+  // rather than making the player clear site data or reload by hand.
+  var recoveryTimer = null;
+  function recoverWhenOnline() {
+    if (!bootFailed) return;
+    if (recoveryTimer !== null) { clearInterval(recoveryTimer); recoveryTimer = null; }
+    gdLogSafe('network restored: retrying boot');
+    var el = document.getElementById('errOverlay');
+    if (el) { el.classList.remove('on'); el.textContent = ''; }
+    setTimeout(function () { location.reload(); }, 400);
+  }
+  window.addEventListener('online', recoverWhenOnline);
+  function watchForNetwork() {
+    // `online` is not guaranteed to fire (some browsers, some transitions), so
+    // while the notice is up also check onLine. The timer is cleared as soon as
+    // the page reloads or the boot succeeds, so it cannot accumulate.
+    if (recoveryTimer !== null) return;
+    recoveryTimer = setInterval(function () {
+      if (!bootFailed || navigator.onLine !== false) {
+        if (bootFailed && navigator.onLine !== false) recoverWhenOnline();
+        else if (recoveryTimer !== null) { clearInterval(recoveryTimer); recoveryTimer = null; }
+      }
+    }, 3000);
+  }
+  if (navigator.onLine === false) {
+    // While offline the shell can only work from what is already cached. Give
+    // the cached manifest path a chance, then fail with the offline notice.
+    gdLogSafe('booting offline; using cached game files if present');
+    watchForNetwork();
+  }
+  window.gdRetryBoot = function () {
+    var el = document.getElementById('errOverlay');
+    if (el) { el.classList.remove('on'); el.textContent = ''; }
+    location.reload();
+  };
   window.GDAssets = {
     loadScript: async function () {
       var m = await manifest();
@@ -1440,11 +1644,23 @@ ensureTimer();
           badge.title = 'Port package ' + (m.build || 'dev');
         }
       }
+      // Version guard runs after a successful boot (see cleanupAssets in
+      // GDAssets), not before the download: evicting the old build first would
+      // leave the device with neither build if the update is interrupted.
       await acquire();
       try {
-        var responsePromise = typeof DecompressionStream === 'undefined'
-          ? __gdFetchWithRawFallback('gd_web.js?v=' + version(), {cache: 'force-cache'}, false)
-          : compressedResponse(m.loader);
+        var responsePromise;
+        if (typeof DecompressionStream === 'undefined') {
+          var loaderConn = connectSignal(undefined);
+          responsePromise = __gdFetchWithRawFallback('gd_web.js?v=' + version(), {cache: 'force-cache', signal: loaderConn.signal}, false)
+            .catch(function (e) {
+              if (loaderConn.timedOut()) throw new Error('Connection timed out while loading the game');
+              throw e;
+            })
+            .finally(function () { loaderConn.done(); });
+        } else {
+          responsePromise = compressedResponse(m.loader);
+        }
         preloadAssets(m);
         var response = await responsePromise;
         if (!response.ok) throw new Error('Game script HTTP ' + response.status);
@@ -1474,7 +1690,14 @@ ensureTimer();
       });
     },
     instantiateWasm: function (imports, success) { wasm(imports, success).catch(fail); return {}; },
-    fail: fail
+    fail: fail,
+    /* Called once the current build has actually booted. Only then is it safe
+       to drop assets from previous builds: doing it earlier would delete the
+       only working copy if the update is interrupted midway. */
+    cleanupOldAssets: function (m) {
+      var live = liveAssetNames(m);
+      if (live) return evictStaleAssetCache(live);
+    }
   };
 })();
 
@@ -1994,6 +2217,13 @@ if (bootPct) bootPct.textContent = '0%';
 window.gdFirstFrame = function () {
 forceAssetsDone();
 setProgress(100);
+/* The new build is running, so its chunks are known-good and any leftovers
+   from an older build can go. This keeps the cache fixed-size across updates
+   without risking a dead device when an update is interrupted. */
+try {
+if (window.GDAssets && GDAssets.cleanupOldAssets && window.__gdManifest)
+GDAssets.cleanupOldAssets(window.__gdManifest);
+} catch (e) {}
 };
 var gdSaveTimer = null;
 var gdLastSave = 0;
@@ -3801,6 +4031,26 @@ document.addEventListener('pointerdown',firstPointerDown,true);
     navigator.serviceWorker.register(location.origin + '/sw.js', {
       scope: location.origin + '/',
       updateViaCache: 'none'
+    }).then(function (registration) {
+      /* Browsers only look for a new worker on navigation, and a long-lived tab
+         can therefore keep an old shell for hours after a deploy. Check when
+         the tab becomes visible/focused again and when the network returns.
+         Calling update() is cheap (sw.js is small) and the worker itself takes
+         over immediately, so there is no "waiting" worker to prompt for. */
+      var lastCheck = 0;
+      function checkForUpdate() {
+        if (navigator.onLine === false) return;
+        var now = Date.now();
+        if (now - lastCheck < 60000) return;
+        lastCheck = now;
+        registration.update().catch(function () {});
+      }
+      document.addEventListener('visibilitychange', function () {
+        if (!document.hidden) checkForUpdate();
+      });
+      window.addEventListener('focus', checkForUpdate);
+      window.addEventListener('online', checkForUpdate);
+      checkForUpdate();
     }).catch(function (error) {
       console.error('Service worker registration failed:', error);
     });

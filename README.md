@@ -97,11 +97,11 @@ mobile-specific behaviours:
 
 **The game gets stuck loading on the first visit:** Check your Internet connection and try again.
 
-**The game won't load offline:** Make sure you have previously opened the game while connected to the Internet and allowed it to finish loading completely. If you're using the downloaded version, open `index.html`. If you're using the hosted version, open the game through the official URL using the same browser you used for the initial load.
+**The game won't load offline:** Make sure you have previously opened the game while connected to the Internet and allowed it to finish loading completely. If you're using the downloaded version, open `index.html`. If you're using the hosted version, open the game through the official URL using the same browser you used for the initial load. If the page shows the offline notice, use its Retry button; it also reloads by itself once the connection comes back.
 
 **Low performance:** Close other applications or try another browser. If the game still lags, add `?res=low` to the end of the address you normally use to open it. For example, if you play online, it would look like `https://gd-webport.pages.dev/?res=low`. If you use a downloaded copy, add it to the end of that file's address instead. If you don't add `?res=`, the game always runs at high quality by default.
 
-**Changes aren't showing up:** Force a reload with `Ctrl + F5`.
+**Changes aren't showing up:** Force a reload with `Ctrl + F5`. Published updates are picked up on the next online visit (the page itself is never served from an old copy while online), and files from previous builds are removed from the cache once the new build has started.
 
 **An old downloaded copy isn't working:** Try the online version or download the latest `index.html` file.
 
@@ -153,6 +153,8 @@ Keep these limitations in mind:
 * **Browser changes:** The cached files are not automatically shared between browsers. Open the game in the same browser you used for the initial load.
 
 Offline availability depends on your browser retaining the necessary files. It is not guaranteed if the cache is cleared or the browser removes stored resources.
+
+When the connection drops during the first load, the game shows an offline notice with a Retry button instead of staying on the loading screen, and continues by itself once you are back online. Updates replace the previous build's cached files instead of mixing with them, so a new version takes effect on the next online visit without clearing site data.
 
 ## Reporting Bugs
 
