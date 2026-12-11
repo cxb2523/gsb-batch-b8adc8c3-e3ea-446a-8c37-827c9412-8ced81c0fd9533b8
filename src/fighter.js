@@ -63,6 +63,9 @@ export class Fighter {
   // ---------------- 输入 ----------------
   setInput(held, just) {
     this.inputHeld = held; this.just = just;
+    // 无输入阶段（开场/慢动作/结算）：清掉上一回合残留的攻击缓冲，
+    // 否则新回合可操作的第一帧会自动打出上一回合按下的招式
+    if (!held || !just) { this.buffered = null; return; }
     // 攻击缓冲（放宽窗口，接近对手时提前输入也能命中）
     for (const m of ['lp', 'hp', 'lk', 'hk']) {
       if (just[m]) this.buffered = { move: m, t: 0.28 };
@@ -77,6 +80,39 @@ export class Fighter {
         this.tapTimes[d] = performance.now() / 1000;
       }
     }
+  }
+
+  /**
+   * 回合重置：位置/血量/状态机/所有瞬态计数器全部回到开局值。
+   * meter 能量按规则跨回合保留，其余状态一律不允许带到下一回合
+   * （buffered/iframes/dodgeCooldown/armor/comboTick 残留会造成回合不同步）。
+   */
+  resetRound() {
+    const keepMeter = this.meter;
+    this.x = this.isP1 ? -3.2 : 3.2;
+    this.y = 0; this.vx = 0; this.vy = 0;
+    this.facing = this.isP1 ? 1 : -1;
+    this._syncFacing();
+    this.hp = this.maxHp;
+    this.meter = Math.min(keepMeter, 100);
+    this.state = 'idle'; this.stateT = 0;
+    this.inputHeld = {}; this.just = {};
+    this.buffered = null;
+    this.tapTimes = { left: -9, right: -9 };
+    this.dodgeCooldown = 0;
+    this.iframes = 0;
+    this.armor = false;
+    this.comboCount = 0;
+    this.comboDmg = 0;
+    this.move = null; this.moveClip = null;
+    this.hasHit = false; this.lastHitTick = -9; this.comboTick = 0;
+    this.special = null;
+    this.flyRoll = 0;
+    this._meterNotified = false;
+    this.renderX = null; this.renderY = null;
+    this._poseState = null;
+    this.model.stopClip();
+    this.model.body.rotation.set(0, 0, 0);
   }
 
   canAct() {

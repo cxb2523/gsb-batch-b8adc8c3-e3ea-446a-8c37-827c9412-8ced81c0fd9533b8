@@ -16,6 +16,7 @@ const PORT = Number(process.env.PORT || 3000);
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml',
@@ -99,16 +100,24 @@ wss.on('connection', (ws) => {
       case 'input':  // 客户端 → 主机：输入状态
         if (room && ws === room.guest) send(room.host, { type: 'input', keys: msg.keys });
         break;
-      case 'state':  // 主机 → 客户端：权威状态快照
-        if (room && ws === room.host) send(room.guest, { type: 'state', ...msg.data });
-        break;
-      case 'cmd':    // 双向命令（开始/重赛等）—— 透传全部字段
-        if (room) {
-          const to = ws === room.host ? room.guest : room.host;
+      case 'state':  // 主机 → 客户端：权威状态快照（字段在消息顶层展开，直接转发剩余字段）
+        if (room && ws === room.host) {
           const { type: _t, ...rest } = msg;
-          send(to, { type: 'cmd', ...rest });
+          send(room.guest, { type: 'state', ...rest });
         }
         break;
+      case 'cmd': {   // 双向命令（开始/重赛/回菜单）
+        if (!room) break;
+        const { type: _t, ...rest } = msg;
+        if (rest.cmd === 'start') {
+          // 开局只发给客机：主机已在本地 startMatch，回声会让它开两次
+          send(room.guest, { type: 'cmd', ...rest });
+        } else {
+          // rematch / menu 广播给双方（含发送者自己），两端走同一条重开/退场路径
+          broadcast(room, { type: 'cmd', ...rest });
+        }
+        break;
+      }
       case 'ping': send(ws, { type: 'pong' }); break;
     }
   });

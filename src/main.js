@@ -19,7 +19,7 @@ import { FighterModel } from './model.js';
 const $ = (id) => document.getElementById(id);
 const BOOT_ID = Date.now().toString(36);   // 页面实例标识（截图命名用）
 
-class Game {
+export class Game {
   constructor() {
     this.phase = 'title';          // title / select / fight / result
     this.mode = 'local';
@@ -60,6 +60,10 @@ class Game {
     this.timer = GAME.roundTime;
     this.subPhase = 'intro';       // intro / live / koSlow / roundend
     this.subT = 0;
+    this._roundSeq = 0;            // 本进程内单调递增的回合序号（本地+联机去旧帧）
+    this._matchSeq = 0;            // 比赛序号（每次 startMatch +1，联机快照/事件过滤用）
+    this._koLoserIdx = -1;         // -1 表示本回合无人被 KO（TIME UP / 平局）
+    this._winnerAnnounced = false;
     this.picks = [0, 1];           // 选人索引
     this.selectCursor = [0, 1];
     this.selectDone = [false, false];
@@ -154,10 +158,14 @@ class Game {
     };
     $('btn-rematch').onclick = () => {
       this._click();
-      if (this._isNet) { this.net?.send({ type: 'cmd', cmd: 'rematch' }); return; }   // 双方都会收到回声并各自重开
-      this.ui.hide('screen-result');
-      this.score = [0, 0]; this.round = 1;
-      this.startMatch(this.picks[0], this.picks[1]);
+      if (this._isNet) {
+        // 服务器会把 rematch 广播回双方（含自己），由 onStart 统一重开，
+        // 主机不再本地直接重开——否则回声到达时会再开一次。
+        // seq 取下一纪元：双方收到时本地 _matchSeq 仍是当前值，+1 校验通过
+        this.net?.send({ type: 'cmd', cmd: 'rematch', seq: this._matchSeq + 1 });
+        return;
+      }
+      this._restartMatch();
     };
     $('btn-to-menu').onclick = () => {
       this._click();
@@ -232,15 +240,16 @@ class Game {
         this._refreshSelectVisual();
         this._netMaybeStartMatch();
       },
-      // 主机广播：开始比赛 / 重赛
+      // 主机广播：开始比赛 / 重赛 / 回菜单（服务器广播给双方，含发送者自己）
       onStart: (msg) => {
+        // 旧比赛的迟到命令直接丢弃（重赛/返回菜单竞态保护）。
+        // 允许「下一纪元」：客机收到首个 start 时还没 startMatch，本地 seq 仍差 1。
+        if (msg.seq != null && msg.seq !== this._matchSeq && msg.seq !== this._matchSeq + 1) return;
         if (msg.cmd === 'start') {
           this.picks = [msg.c1, msg.c2];
           this.startMatch(msg.c1, msg.c2);
         } else if (msg.cmd === 'rematch') {
-          this.ui.hide('screen-result');
-          this.score = [0, 0]; this.round = 1;
-          this.startMatch(this.picks[0], this.picks[1]);
+          this._restartMatch();
         } else if (msg.cmd === 'menu') {
           this.exitToTitle();
         }
@@ -262,7 +271,9 @@ class Game {
   _netMaybeStartMatch() {
     if (this.phase !== 'select' || this.mode !== 'net-host') return;
     if (this.selectDone[0] && this.selectDone[1]) {
-      this.net?.send({ type: 'cmd', cmd: 'start', c1: this.picks[0], c2: this.picks[1] });
+      // seq 使用「下一比赛纪元」，与 startMatch 内自增后的值一致，客机可据此过滤旧命令
+      const seq = this._matchSeq + 1;
+      this.net?.send({ type: 'cmd', cmd: 'start', seq, c1: this.picks[0], c2: this.picks[1] });
       this.startMatch(this.picks[0], this.picks[1]);
     }
   }
@@ -273,14 +284,31 @@ class Game {
     this.ui.showOnly(['screen-title']);
   }
 
+  /** 重赛：本地/联机统一入口，完整走一遍 teardown → 新比赛（杜绝旧回合信息残留） */
+  _restartMatch() {
+    if (!this.fighters.length && this.phase !== 'result') return;
+    this.ui.hide('screen-result');
+    this.startMatch(this.picks[0], this.picks[1]);
+  }
+
   _teardownFighters() {
     // 释放 GPU 资源（几何体/材质/专属贴图），防止多局对战后显存泄漏导致的渐进卡顿
     for (const f of this.fighters) f.model.dispose();
     this.fighters = [];
     this.world = null;
     this.fx.clear();
+    this.fcam.reset();
+    this.ui.clearAnnounce();
     this.net?.stopLoops();
     this._pendingNetEvts = [];
+    this._netLatest = null;
+    this.subPhase = 'intro';
+    this.subT = 0;
+    this._koLoserIdx = -1;
+    this._winnerAnnounced = false;
+    this._fightAnnounced = false;
+    this.remoteInput = {};
+    this._prevRemote = {};
   }
 
   // ================= 选人 =================
@@ -459,6 +487,7 @@ class Game {
 
   // ================= 比赛 =================
   startMatch(pick1, pick2) {
+    this._matchSeq++;                       // 新比赛纪元：旧快照/旧事件一律作废
     this._teardownFighters();
     // 舞台轮换（可用 &stage=night|forest|sunset 固定）
     const order = ['sunset', 'night', 'forest'];
@@ -466,6 +495,7 @@ class Game {
     this.stageRef?.dispose();
     this.stageRef = buildStage(this.scene, stageId);
     this.round = 1; this.score = [0, 0];
+    this._roundSeq = 0;
     const c1 = getChar(CHARACTERS[pick1].id);
     const c2 = getChar(CHARACTERS[pick2].id);
 
@@ -476,6 +506,7 @@ class Game {
     this.world = new World({ fighters: this.fighters, fx: this.fx, camera: this.fcam });
 
     this.ui.showOnly(['hud', 'ctrl-hint']);
+    this.ui.resetMatch();
     this.ui.bindHud(f1, f2);
     this._isNet = this.mode === 'net-host' || this.mode === 'net-guest';
     this.ai = this.mode === 'ai' ? new AIController(1) : null;
@@ -513,27 +544,33 @@ class Game {
     });
   }
 
+  /**
+   * 回合开场：所有瞬态状态在此处一次性归零，保证
+   * 「ROUND 公告 → 可操作时刻 → 计时 → KO/超时 → 结算」时序可重复。
+   * 无论上一回合停在慢动作还是冻结，新回合都从干净状态起步。
+   */
   _beginRound() {
-    const [f1, f2] = this.fighters;
+    this._roundSeq++;
     for (const f of this.fighters) {
-      f.hp = f.maxHp;
-      f.x = f.isP1 ? -3.2 : 3.2;
-      f.y = 0; f.vx = 0; f.vy = 0;
-      f.facing = f.isP1 ? 1 : -1;
-      f._syncFacing();
-      f.state = 'idle'; f.stateT = 0;
-      f.comboCount = 0;
-      f.meter = Math.min(f.meter, 100);   // 能量跨回合保留
-      f.renderX = null;
+      f.resetRound();
+      f.roundsWon = this.score[f.index];
     }
     this.timer = GAME.roundTime;
     this.subPhase = 'intro'; this.subT = 0;
+    this._koLoserIdx = -1;
+    this._winnerAnnounced = false;
+    this._fightAnnounced = false;
     this.world.timeScale = 1;
     this.world.hitstop = 0;
+    this.fcam.reset();
+    this.fx.clearFlash();
     this.ui.setTimer(this.timer);
     this.ui.announce(`ROUND ${this.round}`, { dur: 1.0 });
     SFX.roundBell();
-    if (this._isNet) this.netEvt({ k: 'round', n: this.round });   // 转发给客机
+    // 客机只按主机事件/快照驱动，不自行广播
+    if (this._isNet && this.mode === 'net-host') {
+      this.netEvt({ k: 'round', n: this.round, seq: this._roundSeq, match: this._matchSeq });
+    }
   }
 
   _onFighterEvent(type, data) {
@@ -556,7 +593,7 @@ class Game {
         this.fx.flash(0.25, f.isP1 ? '#9fd8ff' : '#ffc9a0');
         this.ui.announce(f.char.stats.specialName, { dur: 1.2, size: 'clamp(48px,8vw,110px)' });
         this.fcam.addShake(0.35);
-        this.netEvt({ k: 'special', slot: f.index, name: f.char.stats.specialName, sfx: data.special.sfx });
+        this.netEvt({ k: 'special', slot: f.index, name: f.char.stats.specialName, sfx: data.special.sfx, seq: this._roundSeq, match: this._matchSeq });
         break;
       case 'ko': break;   // KO 流程由 world 事件驱动
       case 'win': break;
@@ -641,10 +678,10 @@ class Game {
     for (const ev of events) {
       if (ev.type === 'hitinfo' && ev.combo >= 2) {
         this.ui.showCombo(ev.attacker, ev.combo);
-        if (!this.demo) this.netEvt({ k: 'combo', side: ev.attacker, combo: ev.combo });
+        if (!this.demo) this.netEvt({ k: 'combo', side: ev.attacker, combo: ev.combo, seq: this._roundSeq, match: this._matchSeq });
       }
       if (ev.type === 'fx' && ev.kind === 'sparks') {
-        this.netEvt({ k: 'sparks', x: ev.x, y: ev.y, z: ev.z, c: ev.color, big: !!ev.big, sfx: ev.result === 'block' ? 'block' : (ev.big ? 'hitHeavy' : 'hitLight') });
+        this.netEvt({ k: 'sparks', x: ev.x, y: ev.y, z: ev.z, c: ev.color, big: !!ev.big, sfx: ev.result === 'block' ? 'block' : (ev.big ? 'hitHeavy' : 'hitLight'), seq: this._roundSeq, match: this._matchSeq });
       }
       if (ev.type === 'hitinfo' && ev.result === 'ko') {
         if (this.demo) {
@@ -653,8 +690,8 @@ class Game {
             if (f.state === 'ko') { f.state = 'idle'; f.hp = f.maxHp; f.y = 0; f.vy = 0; }
           }
         } else {
-          const loserIdx = this.fighters[0].state === 'ko' ? 0 : 1;
-          this.netEvt({ k: 'ko', slot: loserIdx });
+          // 同一帧双方互杀：世界按出手顺序结算，只会有一个最终 ko；
+          // 这里仍做一次确定性双 KO 检测，保证规则可重复
           this._onKO();
         }
       }
@@ -675,31 +712,40 @@ class Game {
       }
     }
 
-    // ---- 子阶段 ----
+    // ---- 子阶段（固定时序，配置见 GAME）----
     if (this.subPhase === 'intro') {
-      if (this.subT >= 1.15 && !this._fightAnnounced) {
+      if (this.subT >= GAME.introFightAt && !this._fightAnnounced) {
         this._fightAnnounced = true;
         this.ui.announce('开打！', { dur: 0.8, size: 'clamp(64px,11vw,150px)' });
         SFX.roundBell();
-        if (this._isNet) this.netEvt({ k: 'fight' });
+        if (this._isNet && this.mode === 'net-host') this.netEvt({ k: 'fight', seq: this._roundSeq, match: this._matchSeq });
       }
-      if (this.subT >= 1.7) { this.subPhase = 'live'; this.subT = 0; this._fightAnnounced = false; }
+      if (this.subT >= GAME.introLiveAt) { this.subPhase = 'live'; this.subT = 0; this._fightAnnounced = false; }
     } else if (this.subPhase === 'live') {
       if (!this.demo) {
-        this.timer -= dt;
+        this.timer = Math.max(0, this.timer - dt);
         this.ui.setTimer(this.timer);
-        if (this.timer <= 0) this._onTimeUp();
+        // 计时归零只在仍处于 live 时结算：若本帧已触发 KO，KO 流程优先
+        if (this.timer <= 0 && this.subPhase === 'live') this._onTimeUp();
       }
     } else if (this.subPhase === 'koSlow') {
-      // 慢动作由 world.timeScale 控制
-      if (this.subT >= 1.35) {
+      // 慢动作由 world.timeScale 控制；subT 按真实模拟时间累计，时长固定可重复
+      if (this.subT >= GAME.koSlowDur) {
         this.world.timeScale = 1;
         const winner = this.fighters[1 - this._koLoserIdx];
         if (winner && winner.state !== 'ko') winner.setWinner();
         this._finishRound(1 - this._koLoserIdx);
       }
     } else if (this.subPhase === 'roundend') {
-      if (this.subT >= (this.demo ? 2.0 : 2.3)) {
+      // 胜者公告在回合时序内驱动（不再用 setTimeout），回菜单/重赛都不会迟到
+      if (!this._winnerAnnounced && this.subT >= GAME.koWinAnnounceAt && this._winnerIdx >= 0) {
+        this._winnerAnnounced = true;
+        const w = this.fighters[this._winnerIdx];
+        const label = w.isP1 ? 'P1' : (this.mode === 'ai' ? 'AI' : 'P2');
+        this.ui.announce(`${label} ${w.char.name} 胜`, { dur: 1.4, size: 'clamp(36px,6vw,72px)' });
+      }
+      const endDur = this.demo ? GAME.roundEndDemo : GAME.roundEndDur;
+      if (this.subT >= endDur) {
         // 压测钩子（&cycle=N）：完整 teardown → 重建，验证多局资源释放
         if (this._cycleLeft > 0) {
           this._cycleLeft--;
@@ -718,7 +764,7 @@ class Game {
 
     // ---- 相机 / HUD ----
     this.fcam.update(dt, f1, f2, {
-      koFocus: this.subPhase === 'koSlow' ? this.fighters[this._koLoserIdx] : null,
+      koFocus: this.subPhase === 'koSlow' && this._koLoserIdx >= 0 ? this.fighters[this._koLoserIdx] : null,
     });
     this.ui.updateHud(f1, f2, dt);
   }
@@ -799,16 +845,39 @@ class Game {
       phase: this.phase, sub: this.subPhase,
       t: +this.timer.toFixed(2), round: this.round,
       score: [...this.score],
+      matchSeq: this._matchSeq, roundSeq: this._roundSeq,
+      koLoser: this._koLoserIdx,
       f: [a.serialize(), b.serialize()],
       evts: this._pendingNetEvts.splice(0, this._pendingNetEvts.length),
     };
   }
 
-  netEvt(o) { if (this._isNet) this._pendingNetEvts.push(o); }
+  netEvt(o) {
+    if (this._isNet && this.mode === 'net-host') this._pendingNetEvts.push(o);
+  }
 
-  /** 客机：应用主机快照 */
+  /** 客机：应用主机快照（带比赛/回合序号，旧纪元数据直接丢弃） */
   _applyNetState(snap) {
     if (!this.fighters.length || !snap || !snap.f) return;
+    // 上一比赛（重赛前/返回菜单前）发出的迟到快照：整体忽略
+    if (snap.matchSeq != null && snap.matchSeq !== this._matchSeq) return;
+    // 回合切换：先按主机口径复位本地回合瞬态，再吃快照，避免旧慢动作/冻结叠加
+    if (snap.roundSeq != null && snap.roundSeq !== this._roundSeq) {
+      this._roundSeq = snap.roundSeq;
+      this.round = snap.round;
+      this._koLoserIdx = snap.koLoser ?? -1;
+      this.subPhase = snap.sub;
+      this.subT = 0;
+      this._winnerAnnounced = false;
+      this._fightAnnounced = false;
+      this.fcam.reset();
+      this.fx.clearFlash();
+      for (const f of this.fighters) f.renderX = null, f.renderY = null;
+    } else if (snap.sub != null) {
+      // 同回合内子阶段切换（live→koSlow→roundend）：镜像主机，客机镜头/输入口径一致
+      if (this.subPhase !== snap.sub) { this.subPhase = snap.sub; this.subT = 0; }
+      this._koLoserIdx = snap.koLoser ?? this._koLoserIdx;
+    }
     this._netLatest = snap;
     for (let i = 0; i < 2; i++) this.fighters[i].applySnapshot(snap.f[i]);
     this.timer = snap.t; this.round = snap.round; this.score = snap.score;
@@ -822,9 +891,11 @@ class Game {
     }
   }
 
-  /** 客机：播放主机转发的事件（特效/音效/公告） */
+  /** 客机：播放主机转发的事件（特效/音效/公告），按比赛/回合序号过滤迟到事件 */
   _playNetEvts(list) {
     for (const ev of list) {
+      if (ev.match != null && ev.match !== this._matchSeq) continue;
+      if (ev.seq != null && ev.seq > this._roundSeq) continue;   // 未来回合的事件先不播
       switch (ev.k) {
         case 'sparks':
           this.fx.sparks(new THREE.Vector3(ev.x, ev.y, ev.z), ev.c, ev.big ? 20 : 12, ev.big ? 8 : 5.5);
@@ -846,6 +917,12 @@ class Game {
           this.fx.ring(new THREE.Vector3(this.fighters[ev.slot].x, 1.3, 0), 0xffd76b, 2.4, 0.55);
           this.ui.announce('K.O.', { dur: 1.6, size: 'clamp(90px,17vw,240px)' });
           break;
+        case 'timeup':
+          this.ui.announce('TIME UP', { dur: 1.4, size: 'clamp(56px,10vw,130px)' });
+          break;
+        case 'draw':
+          this.ui.announce('DRAW', { dur: 1.4, size: 'clamp(64px,11vw,150px)' });
+          break;
         case 'round':
           this.ui.announce(`ROUND ${ev.n}`, { dur: 1.0 });
           SFX.roundBell();
@@ -856,13 +933,15 @@ class Game {
         case 'winner':
           this.ui.announce(`${ev.label} ${ev.name} 胜`, { dur: 1.4, size: 'clamp(36px,6vw,72px)' });
           break;
+        case 'result':
+          break;
         default:
           if (ev.combo) this.ui.showCombo(ev.side, ev.combo);
       }
     }
   }
 
-  /** 客机主循环：木偶渲染 + HUD 镜像 */
+  /** 客机主循环：木偶渲染 + HUD 镜像（子阶段完全跟随主机快照） */
   _tickFightGuest(dt) {
     const [f1, f2] = this.fighters;
     // 自动驾驶（测试）：本地 AI 决策经输入通道上行到主机执行
@@ -871,29 +950,53 @@ class Game {
       const foe = this.fighters[1 - this._localSlot()];
       this._apInp = { ...emptyInput(), ...this._apAI.update(dt, me, foe) };
     }
+    this.subT += dt;
     for (const f of this.fighters) f.puppetStep(dt);
     this.fx.update(dt);
-    this.fcam.update(dt, f1, f2, {});
+    this.fcam.update(dt, f1, f2, {
+      koFocus: this.subPhase === 'koSlow' && this._koLoserIdx >= 0 ? this.fighters[this._koLoserIdx] : null,
+    });
     this.ui.updateHud(f1, f2, dt);
     this.ui.setTimer(this.timer);
   }
 
   _onKO() {
     if (this.subPhase !== 'live') return;
-    const loserIdx = this.fighters[0].state === 'ko' ? 0 : 1;
+    // 确定性选取败者。World 每步按固定顺序结算两名斗士：先 ko 的一方立刻把
+    // subPhase 带出 live，另一方的判定随即被 tryHit 的 def.state==='ko' 拦截，
+    // 因此正常路径只有一人 ko。双 ko 仅为防御性兜底，固定判 P2 败以保证规则可重复。
+    let loserIdx;
+    if (this.fighters[0].state === 'ko' && this.fighters[1].state === 'ko') loserIdx = 1;
+    else loserIdx = this.fighters[0].state === 'ko' ? 0 : 1;
     this._koLoserIdx = loserIdx;
     this.subPhase = 'koSlow'; this.subT = 0;
     this.world.timeScale = GAME.slowmoKO;
     this.ui.announce('K.O.', { dur: 1.6, size: 'clamp(90px,17vw,240px)' });
+    if (this._isNet && this.mode === 'net-host') {
+      this.netEvt({ k: 'ko', slot: loserIdx, seq: this._roundSeq, match: this._matchSeq });
+    }
   }
 
   _onTimeUp() {
     if (this.subPhase !== 'live') return;
     const [f1, f2] = this.fighters;
+    // 若已有斗士在本帧进入 ko，KO 慢动作优先，计时不再触发 TIME UP
+    if (f1.state === 'ko' || f2.state === 'ko') { this._onKO(); return; }
     this.ui.announce('TIME UP', { dur: 1.4, size: 'clamp(56px,10vw,130px)' });
     const r1 = f1.hp / f1.maxHp, r2 = f2.hp / f2.maxHp;
     let w = r1 === r2 ? -1 : (r1 > r2 ? 0 : 1);
-    if (w >= 0) this.fighters[w].setWinner();
+    this._koLoserIdx = -1;   // 标记非 KO 结束
+    if (w >= 0) {
+      this.fighters[w].setWinner();
+    } else {
+      this.ui.announce('DRAW', { dur: 1.4, size: 'clamp(64px,11vw,150px)' });
+      if (this._isNet && this.mode === 'net-host') {
+        this.netEvt({ k: 'draw', seq: this._roundSeq, match: this._matchSeq });
+      }
+    }
+    if (this._isNet && this.mode === 'net-host') {
+      this.netEvt({ k: 'timeup', seq: this._roundSeq, match: this._matchSeq });
+    }
     this.subPhase = 'roundend'; this.subT = 0.9;   // 跳过慢动作等待
     this._finishRound(w);
   }
@@ -904,25 +1007,32 @@ class Game {
     if (winnerIdx >= 0) {
       this.score[winnerIdx]++;
       this.fighters[winnerIdx].roundsWon = this.score[winnerIdx];
-    }
-    if (winnerIdx >= 0) {
-      const label = this.fighters[winnerIdx].isP1 ? 'P1' : (this.mode === 'ai' ? 'AI' : 'P2');
-      setTimeout(() => {
-        this.ui.announce(`${label} ${this.fighters[winnerIdx].char.name} 胜`, { dur: 1.4, size: 'clamp(36px,6vw,72px)' });
-      }, 200);
-      this.netEvt({ k: 'winner', label: this.fighters[winnerIdx].isP1 ? 'P1' : 'P2', name: this.fighters[winnerIdx].char.name });
+      const label = this.fighters[winnerIdx].isP1 ? 'P1' : 'P2';
+      // 公告改由 roundend 时序驱动（见 _tickFight），这里只排队联机事件
+      if (this._isNet && this.mode === 'net-host') {
+        this.netEvt({
+          k: 'winner', label,
+          name: this.fighters[winnerIdx].char.name,
+          seq: this._roundSeq, match: this._matchSeq,
+        });
+      }
     }
     this._winnerIdx = winnerIdx;
+    this._winnerAnnounced = false;
   }
 
   _showResult() {
     this.phase = 'result';
-    const w = this.score[0] > this.score[1] ? 0 : 1;
+    // 平局理论分支（分数相同且无人达到胜场）：固定判 P1，保证结算永远有确定胜者
+    const w = this.score[0] >= this.score[1] ? 0 : 1;
     this._winnerIdx = w;
     const f = this.fighters[w];
     if (f.state !== 'win') f.setWinner();
     this.ui.showResult(f.char.name, f.isP1 ? 'P1' : (this.mode === 'ai' ? 'AI' : 'P2'), this.score[0], this.score[1]);
     SFX.confirm();
+    if (this._isNet && this.mode === 'net-host') {
+      this.netEvt({ k: 'result', seq: this._roundSeq, match: this._matchSeq });
+    }
   }
 }
 

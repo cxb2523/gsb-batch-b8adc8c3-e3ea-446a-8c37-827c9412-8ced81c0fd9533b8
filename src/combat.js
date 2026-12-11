@@ -171,7 +171,9 @@ export class World {
     if (this.hitstop > 0) {
       for (let i = 0; i < this.fighters.length; i++) {
         const c = captured[i];
-        if (c.hasInp) this.fighters[i].setInput(c.held, c.just);
+        // hasInp 为 false 时显式传 null：清掉攻击缓冲，避免冻结期间的按键
+        // 在新回合第一帧被自动消费
+        this.fighters[i].setInput(c.hasInp ? c.held : null, c.hasInp ? c.just : null);
       }
       this.hitstop -= dt;
       this.fx.update(dt);
@@ -182,7 +184,7 @@ export class World {
     for (let i = 0; i < this.fighters.length; i++) {
       const f = this.fighters[i];
       const c = captured[i];
-      f.setInput(c.held, c.just);
+      f.setInput(c.hasInp ? c.held : null, c.hasInp ? c.just : null);
       f.update(sdt, this.fighters[1 - i], this);
       // 挥空回气（招式刚结束时）
       if (f.state !== 'attack' && f._lastWasAttack) this.grantWhiffMeter(f);

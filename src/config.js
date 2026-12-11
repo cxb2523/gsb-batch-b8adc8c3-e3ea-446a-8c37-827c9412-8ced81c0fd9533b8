@@ -17,6 +17,14 @@ export const GAME = {
   hitstopHeavy: 0.13,
   slowmoKO: 0.28,       // KO 慢动作时间缩放
   comboScaling: [1.0, 0.8, 0.65, 0.52, 0.42, 0.35],  // 连招伤害递减
+  // ---- 回合生命周期时序（唯一事实来源，本地/联机/演示共用）----
+  // intro：开场公告（ROUND n）→ FIGHT 公告 → 可操作时刻
+  introFightAt: 1.15,   // intro 内显示「开打！」的时刻
+  introLiveAt: 1.7,     // intro 结束、进入 live 的时刻
+  koSlowDur: 1.35,      // KO 慢动作持续（模拟时间，慢放下约 4.8 真实秒）
+  koWinAnnounceAt: 0.35, // roundend 内显示胜者公告的时刻
+  roundEndDur: 2.3,     // roundend 总时长（演示模式缩短为 2.0）
+  roundEndDemo: 2.0,
 };
 
 /** 按键映射（KeyboardEvent.code；一个动作可绑定多个键，兼容无小键盘的笔记本） */

@@ -10,6 +10,7 @@ export class FX {
     this.particles = [];
     this.rings = [];
     this.flashEl = null;
+    this._flashToken = 0;
     // 共享粒子几何体（仅材质随生命周期销毁）
     this._particleGeo = new THREE.SphereGeometry(0.08, 6, 6);
     this._ringGeo = new THREE.TorusGeometry(0.1, 0.05, 8, 40);
@@ -33,9 +34,20 @@ export class FX {
   }
 
   flash(a = 0.5, color = '#fff') {
+    // 令牌机制：连续闪白只认最后一次；回合切换/拆局时 clearFlash 让旧回调整体失效
+    const token = ++this._flashToken;
     this.flashEl.style.background = color;
     this.flashEl.style.opacity = a;
-    setTimeout(() => { this.flashEl.style.opacity = 0; }, 60);
+    setTimeout(() => {
+      if (token !== this._flashToken) return;
+      this.flashEl.style.opacity = 0;
+    }, 60);
+  }
+
+  /** 立即熄灭闪白（回合结束/拆局调用，杜绝残留白屏） */
+  clearFlash() {
+    this._flashToken++;
+    this.flashEl.style.opacity = 0;
   }
 
   /** 打击火花 */
@@ -186,9 +198,22 @@ export class FX {
   }
 
   clear() {
-    for (const p of this.particles) { this.scene.remove(p.m); }
-    for (const r of this.rings) { this.scene.remove(r.m); }
-    for (const p of this.phantoms || []) { this.scene.remove(p.g); }
+    // 拆局/重赛：不仅从场景移除，还必须释放每份专属材质/几何体，
+    // 否则连续多局重赛后 GPU 资源持续增长、画面越来越卡
+    for (const p of this.particles) {
+      this.scene.remove(p.m);
+      if (p.spin !== undefined) p.m.geometry.dispose();   // 羽毛为专属几何
+      p.m.material.dispose();                             // 圆粒子共享几何，仅销毁材质
+    }
+    for (const r of this.rings) {
+      this.scene.remove(r.m);
+      r.m.material.dispose();                             // 几何体为共享资源
+    }
+    for (const p of this.phantoms || []) {
+      this.scene.remove(p.g);
+      p.g.traverse((o) => { o.geometry?.dispose?.(); o.material?.dispose?.(); });
+    }
     this.particles = []; this.rings = []; this.phantoms = [];
+    this.clearFlash();
   }
 }

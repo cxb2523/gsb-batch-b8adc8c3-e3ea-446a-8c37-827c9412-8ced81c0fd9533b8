@@ -99,6 +99,38 @@ export class UI {
     el.style.opacity = '';
   }
 
+  /** 立即撤下公告并取消挂起的淡出（回菜单/重赛时调用，杜绝旧公告短暂重现） */
+  clearAnnounce() {
+    clearTimeout(this.announceTimer);
+    this.announceTimer = null;
+    const el = $('announce-text');
+    el.classList.remove('slam');
+    el.style.opacity = 0;
+    el.textContent = '';
+  }
+
+  /** 新比赛开始：HUD 所有视图状态复位，避免上一局长条/能量/回合点/连击残影 */
+  resetMatch() {
+    this.hpView = { p1: { cur: 1, ghost: 1 }, p2: { cur: 1, ghost: 1 } };
+    this.meterView = { p1: 0, p2: 0 };
+    this._last = { p1fill: -1, p1ghost: -1, p1meter: -1, p2fill: -1, p2ghost: -1, p2meter: -1, timer: '', glow1: null, glow2: null, pips1: 0, pips2: 0 };
+    for (const p of ['p1', 'p2']) {
+      this.el[`${p}fill`].style.transform = 'scaleX(1)';
+      this.el[`${p}ghost`].style.transform = 'scaleX(1)';
+      this.el[`${p}meter`].style.transform = 'scaleX(0)';
+      this.el[`${p}glow`].classList.add('hidden');
+      for (const pip of this.el[`${p}pips`].children) pip.classList.remove('won');
+    }
+    for (const id of ['combo-p1', 'combo-p2']) {
+      const el = $(id);
+      el.classList.remove('show');
+      el.textContent = '';
+    }
+    this.el.timer.textContent = '';
+    this.el.timer.style.color = '';
+    this.clearAnnounce();
+  }
+
   // ---------- 结算 ----------
   showResult(winnerName, winnerLabel, s1, s2) {
     $('result-winner').textContent = `${winnerLabel} ${winnerName} 获胜！`;

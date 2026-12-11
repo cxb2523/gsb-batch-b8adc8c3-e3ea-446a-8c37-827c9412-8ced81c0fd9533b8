@@ -14,6 +14,14 @@ export class FightCamera {
   addShake(v) { this.shake = Math.min(0.9, this.shake + v); }
   addZoomPunch(v) { this.zoomPunch = Math.min(0.5, this.zoomPunch + v); }
 
+  /** 回合/比赛切换时归零震动与变焦，防止上一回合的镜头冲击残留到新回合 */
+  reset() {
+    this.shake = 0;
+    this.zoomPunch = 0;
+    this.cam.fov = 42;
+    this.cam.updateProjectionMatrix();
+  }
+
   update(dt, f1, f2, opts = {}) {
     const midX = (f1.x + f2.x) / 2;
     const sep = Math.abs(f1.x - f2.x);
