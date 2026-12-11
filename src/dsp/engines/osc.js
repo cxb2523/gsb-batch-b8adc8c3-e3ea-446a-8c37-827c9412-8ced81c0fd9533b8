@@ -29,8 +29,15 @@
 //   blend (centre vs side voices), alternating stereo spread, power normalisation 1/√Σg², per-voice analog drift
 //   (smoothed random walk, ≈0.1–1 Hz, drift 1 ≈ ±8 ct). Phase modes: free / reset (fixed spread pattern, centre
 //   voice at 0) / random. Parameter changes reach the output with the accumulator latency (16 samples).
-// Retriggers in reset/random mode crossfade (16 samples) from the old waveform; a fresh note starts exactly on
-//   the note-on sample at the chosen phase (the accumulator latency is pre-rolled).
+// Retriggers in reset/random mode start from a cleared accumulator and fade the new waveform in over BK
+//   samples (raised-cosine, zero slope at both ends): the first output sample lands exactly on the chosen
+//   phase with no residue of the previous note, and the amplitude onset is click-free.
+// Mode / wavetable-table switches (the two render paths can jump in value, e.g. a wavetable whose frame is
+//   phase-opposite to the classic shape, or an organ table at half the pitch) "duck" like the FM engine's
+//   algorithm switch: the output gain follows a raised cosine down to a near-silent floor, the config is
+//   swapped at the bottom, then the gain fades back in. Oscillator phases are never reset, so pitch stays
+//   continuous. The duck is a per-block gain only — a steady block costs nothing extra and the audio path
+//   allocates nothing.
 
 import { idx } from '../params.js';
 import { Rng } from '../util.js';
@@ -114,7 +121,29 @@ const SIN_N = 2048;
 const SINT = new Float64Array(SIN_N + 1);
 for (let i = 0; i <= SIN_N; i++) SINT[i] = Math.sin((2 * Math.PI * i) / SIN_N);
 
-const XFADE = Float64Array.from({ length: BK }, (_, i) => 0.5 - 0.5 * Math.cos((Math.PI * (i + 0.5)) / BK));
+// Raised-cosine 0 → 1 over N points whose endpoints MATCH the surrounding unity gain with zero slope but
+// never step: the first point is a small positive ε (not exactly 0) and the last is 1−ε, so when a fade
+// releases and ordinary unity-gain rendering resumes there is no input step into the DC blocker, while the
+// bottom sits ≈ 60 dB down — effectively silent, and smooth to the 3.5 Hz DC blocker. Used for both the
+// retrigger onset fade and the mode/table duck.
+function cosineRamp(N) {
+  const eps = 1e-3;
+  return Float64Array.from({ length: N }, (_, i) => {
+    const t = i / (N - 1);
+    return eps + (1 - 2 * eps) * 0.5 * (1 - Math.cos(Math.PI * t));
+  });
+}
+// Short onset fade for a retriggered note (reset/random phase): the cleared accumulator already starts at the
+// correct phase, so only a brief gain ramp is needed to round the attack into a click-free onset. Half the
+// accumulator latency keeps the threshold crossing within ~1 sample of the trigger even at high pitches.
+const ONSET_N = BK >> 1;
+const ONSET_FADE = cosineRamp(ONSET_N);
+// Mode/table-switch duck: raised-cosine gain over DUCK_N samples each way (out and in). DUCK_N is four times
+// the accumulator latency (BK): long enough that even at the highest playable pitches (whose waveform changes
+// fastest) the gain dip reaches its ≈ −60 dB floor around the config swap and no residual can survive, while
+// staying ≈ 1.3 ms per leg at 48 kHz — perceived as a continuous transition, not a gap.
+const DUCK_N = 4 * BK;
+const DUCK_CURVE = cosineRamp(DUCK_N);
 
 const MAXU = 8;
 const MAXB = 128;                  // largest block rendered in one go (longer calls are split)
@@ -243,8 +272,6 @@ export class OscEngine {
 
     this.bufL = new Float64Array(BUFN);
     this.bufR = new Float64Array(BUFN);
-    this.xfL = new Float64Array(BK);
-    this.xfR = new Float64Array(BK);
 
     // per unison voice
     this.ph = new Float64Array(MAXU);   // slave / main phase 0..1
@@ -290,8 +317,16 @@ export class OscEngine {
     this.dcxL = 0; this.dcyL = 0; this.dcxR = 0; this.dcyR = 0;
 
     this.fresh = true;
+    this.armed = false;     // a noteOn is required before render() may produce sound (reset() disarms)
     this.preroll = 0;
     this.phaseSet = false;
+    this.onsetFade = 0;     // remaining samples of the post-retrigger amplitude fade-in (0 = no fade)
+    // mode/table switch duck: 0 idle · 1 fading out with the current config · 3 new config fading in
+    this.duck = 0;
+    this.duckPos = 0;
+    this.duckSuppress = false;
+    this.pendingMode = 0;
+    this.pendingTabIdx = -1;
     this.freqIn = 261.6255653005986; // voice pitch (Hz) used by render()
     this._initState();
   }
@@ -312,6 +347,9 @@ export class OscEngine {
     // decorrelate per note (drift targets / random phases) — deterministic from this engine's history
     this.noteCount++;
     this.rng.s = hash32((this.seed ^ Math.imul((note | 0) + 7, 0x9e3779b1) ^ Math.imul(this.noteCount, 0x85ebca77)) >>> 0) || 0x2545f491;
+    this.armed = true;
+    this.duck = 0; this.duckPos = 0;   // a new note always speaks the current config directly
+    this.duckSuppress = true;         // this block swaps mode/table directly (no prior waveform to fade from)
     if (legato) return;
     // new drift targets / timings (the smoothed drift itself continues → no pitch jump on retrigger)
     const r = this.rng, sr = this.sr;
@@ -339,8 +377,9 @@ export class OscEngine {
       else p = this.rng.next();                                       // random
       this.ph[u] = p; this.mph[u] = p;
     }
-    this.preroll = this.fresh ? 1 : 2;   // 2 → crossfade from the still-sounding old waveform
+    this.preroll = 1;                    // pre-roll the accumulator latency so sample 0 is already correct
     this.phaseSet = true;                // first output sample lands exactly on the chosen phase
+    if (!this.fresh) this.onsetFade = ONSET_N; // sounding retrigger: short amplitude fade on a cleared accumulator
   }
 
   noteOff() {}
@@ -351,9 +390,15 @@ export class OscEngine {
     this.bufL.fill(0); this.bufR.fill(0);
     this.dcxL = this.dcyL = this.dcxR = this.dcyR = 0;
     this.gLp.fill(0); this.gRp.fill(0);
+    this.gLt.fill(0); this.gRt.fill(0);   // target gains too: the engine must stay silent until noteOn()
+    this.gN = -1; this.gBlend = -1; this.gSpread = -1; // force a full gain recompute on the next note
     this.lvl.fill(-1);
     this.preroll = 0;
     this.phaseSet = false;
+    this.onsetFade = 0;
+    this.duck = 0; this.duckPos = 0;
+    this.duckSuppress = false;
+    this.armed = false;                   // render() emits silence until the next noteOn()
     this.fresh = true;
   }
 
@@ -375,19 +420,40 @@ export class OscEngine {
       offset += MAXB; n -= MAXB;
     }
     if (n <= 0) return;
+    // Silent fast path: after reset() (or before the first noteOn) the engine produces no sound and spends no
+    // oscillator time. All state that could ring (accumulators, DC blocker) is already cleared by reset().
+    if (!this.armed) {
+      for (let j = 0; j < n; j++) { outL[offset + j] = 0; outR[offset + j] = 0; }
+      this.fresh = true;
+      return;
+    }
     if (this.preroll) this._preroll(v);
     this._update(v, n);
     this._render(n);
+    if (this.duck) this._duckSwap(n);
 
     const bl = this.bufL, br = this.bufR, R = this.dcR;
     let xl = this.dcxL, yl = this.dcyL, xr = this.dcxR, yr = this.dcyR;
+    // Fade gains (retrigger onset and mode/table duck) are applied BOTH to the DC blocker's input — so its
+    // state always sees a continuous signal and never steps — and to its output — so the blocker's own slow
+    // (3.5 Hz) settling memory cannot keep an audible level alive at the near-silent bottom of a duck.
+    let ofd = this.onsetFade;
+    // A phase-reset retrigger starts a brand-new waveform on a cleared accumulator. The DC blocker must start
+    // fresh too: otherwise its 3.5 Hz memory would carry the previous note's level into the first new sample.
+    // The onset fade scales that first sample to ~ε, so clearing the blocker here is inaudible.
+    if (ofd > 0) { xl = 0; yl = 0; xr = 0; yr = 0; this.dcxL = this.dcyL = this.dcxR = this.dcyR = 0; }
     for (let j = 0; j < n; j++) {
-      const a = bl[j], b = br[j];
+      let a = bl[j], b = br[j];
+      let g = 1;
+      if (ofd > 0) { g *= ONSET_FADE[ONSET_N - ofd]; ofd--; }
+      if (this.duck) g *= this._duckGain(this.duckPos + j);
+      a *= g; b *= g;
       yl = a - xl + R * yl; xl = a;
       yr = b - xr + R * yr; xr = b;
-      outL[offset + j] = yl;
-      outR[offset + j] = yr;
+      outL[offset + j] = yl * g;
+      outR[offset + j] = yr * g;
     }
+    this.onsetFade = ofd;
     // flush denormal-range DC states
     if (yl < 1e-20 && yl > -1e-20) yl = 0;
     if (yr < 1e-20 && yr > -1e-20) yr = 0;
@@ -395,14 +461,55 @@ export class OscEngine {
     bl.copyWithin(0, n, n + BW); bl.fill(0, BW, BW + n);
     br.copyWithin(0, n, n + BW); br.fill(0, BW, BW + n);
     this.fresh = false;
+    this.duckSuppress = false; // one-shot: only the block that contained the noteOn swaps config directly
   }
 
-  // Render the accumulator latency ahead so the new note starts on the note-on sample.
+  /**
+   * Output gain for absolute fade index `idx` (= duckPos + block-relative sample) while a mode/table duck is
+   * in progress. Phase 1 is a raised cosine 1 → floor over DUCK_N (four times the accumulator latency, so the
+   * last old-config residual has left the pipeline before the gain reaches its floor); phase 3 mirrors it.
+   */
+  _duckGain(idx) {
+    const k = Math.min(idx, DUCK_N - 1);
+    if (this.duck === 1) return 1 - DUCK_CURVE[k];
+    return DUCK_CURVE[k]; // duck === 3
+  }
+
+  /**
+   * Advance the mode/table duck state machine around an already-rendered block.
+   *   duck 1 (fading out): the old config plays under a 1 → floor raised cosine lasting DUCK_N samples — long
+   *     enough that by the bottom every in-flight BLEP/BLAMP residual has left the BK-sample accumulator.
+   *   swap (bottom): only the mode/table identity changes. The accumulator and DC blocker are NOT cleared:
+   *     the output gain is at its ≈ −60 dB floor, so any discontinuity between the two tables' DC content is
+   *     scaled below audibility, and the 3.5 Hz DC blocker settles within the fade-in. Keeping the accumulator
+   *     continuous avoids injecting a hard zero-block step that its BK-sample delay would turn into an impulse.
+   *   duck 3 (fading in): the new config plays under a floor → 1 raised cosine.
+   * Oscillator phases are never reset — pitch stays continuous through the switch. No allocation.
+   */
+  _duckSwap(n) {
+    this.duckPos += n;
+    if (this.duck === 1 && this.duckPos >= DUCK_N) {
+      this.duckPos = 0;
+      this.duck = 3;
+      this.mode = this.pendingMode;
+      if (this.pendingMode === 1 && this.pendingTabIdx >= 0) {
+        this.tab = getWavetable(this.pendingTabIdx);
+        this.tabIdx = this.pendingTabIdx;
+        this.wtData = this.tab.data;
+        this.wtScale = this.tab.scale;
+      }
+    } else if (this.duck === 3 && this.duckPos >= DUCK_N) {
+      this.duck = 0;
+      this.duckPos = 0;
+    }
+  }
+
+  // Render the accumulator latency ahead so the new note starts on the note-on sample. A retrigger renders
+  // into a cleared accumulator: no residue of the previous note can reach the output, and render() applies
+  // the raised-cosine amplitude fade-in (onsetFade) so starting from zero is click-free.
   _preroll(v) {
     const bl = this.bufL, br = this.bufR;
-    const xfade = this.preroll === 2;
     this.preroll = 0;
-    if (xfade) for (let i = 0; i < BK; i++) { this.xfL[i] = bl[i]; this.xfR[i] = br[i]; }
     this._update(v, BK);
     if (this.phaseSet) {
       // phases are advanced before each sample is evaluated: step back one increment (no wrap event) — only
@@ -422,13 +529,6 @@ export class OscEngine {
     }
     bl.copyWithin(0, BK, BK + BW); bl.fill(0, BW);
     br.copyWithin(0, BK, BK + BW); br.fill(0, BW);
-    if (xfade) {
-      for (let i = 0; i < BK; i++) {
-        const w = XFADE[i];
-        bl[i] = this.xfL[i] + (bl[i] - this.xfL[i]) * w;
-        br[i] = this.xfR[i] + (br[i] - this.xfR[i]) * w;
-      }
-    }
   }
 
   // ───────────── control (per call) ─────────────
@@ -437,7 +537,33 @@ export class OscEngine {
     const freq = this.freqIn;
     const sr = this.sr;
     const mode = v[this.iMode] >= 0.5 ? 1 : 0;
-    this.mode = mode;
+    // A mode or wavetable-table change is a value-discontinuous switch: arm a duck (rendered after this
+    // _update) unless the engine has no audible history (fresh / not yet armed), in which case swap directly.
+    // The duck itself sets this.mode and swaps the table; here we only derive the new per-block targets.
+    let ti = -1;
+    if (mode === 1) ti = Math.round(v[this.iTable]);
+    const modeChanged = mode !== this.mode;
+    const tableChanged = mode === 1 && this.mode === 1 && ti !== this.tabIdx;
+    if (modeChanged || tableChanged) {
+      // Arm a duck only when a sounding, already-running oscillator changes config. A freshly (re)triggered
+      // note (duckSuppress, set by noteOn for this block) or an engine with no audible history (fresh) swaps
+      // directly: there is no old waveform to transition away from, and the onset fade already shapes attack.
+      const swapDirect = this.duckSuppress || this.fresh || !this.armed;
+      if (this.duck === 0 && !swapDirect) {
+        this.duck = 1;
+        this.pendingMode = mode;
+        this.pendingTabIdx = ti;
+      } else if (this.duck === 0) {
+        this.mode = mode;
+        if (mode === 1) {
+          this.tab = getWavetable(ti);
+          this.tabIdx = ti;
+          this.wtData = this.tab.data;
+          this.wtScale = this.tab.scale;
+        }
+      }
+      // while a duck is already in flight the request is held as pending and applied at the swap point
+    }
     // (NaN-safe clamps: a NaN parameter falls back to the lower bound instead of poisoning the state)
     let N = Math.round(v[this.iUni]);
     N = N >= 1 ? (N <= MAXU ? N : MAXU) : 1;
@@ -464,17 +590,13 @@ export class OscEngine {
       }
     }
 
-    // table
+    // table pitch ratio. While ducking OUT the current (old) mode is still live: keep its ratio so the old
+    // oscillator doesn't change pitch mid-fade. Once the config has swapped (duck 3) the new table's ratio
+    // applies. A classic oscillator has no table, so its ratio is 1.
     let tr = 1;
     if (mode === 1) {
-      let ti = Math.round(v[this.iTable]);
-      if (ti !== this.tabIdx) {
-        this.tab = getWavetable(ti);
-        this.tabIdx = ti;
-        this.wtData = this.tab.data;
-        this.wtScale = this.tab.scale;
-      }
-      tr = this.tab.freqRatio;
+      if (this.duck === 1 && this.mode === 1 && this.tab) tr = this.tab.freqRatio;
+      else tr = getWavetable(ti).freqRatio;
     }
 
     // frequencies

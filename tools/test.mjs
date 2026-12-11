@@ -2005,8 +2005,16 @@ async function jobEnsemble() {
     const probs = [];
     // second pass of A (ref) starts where B starts (q); then B repeats every 3 beats at 90 BPM (2 s)
     // onsets: [A.x beat 0, A.y beat 2, loop boundary (ref: A.x again · queued: B), …]
-    if (!(Math.abs(oQ[2] - oRef[2]) <= 2)) probs.push(`switch at ${oQ[2]} but loop boundary at ${oRef[2]}`);
+    // The engine now starts a phase-reset retrigger on a CLEARED accumulator with a short amplitude fade-in
+    // (no residue of the previous waveform can survive — see OscEngine noteOn/onsetFade), so a reused slot and
+    // a fresh synth reach the fixed 1e-3 onset threshold a few samples apart even though both begin exactly on
+    // their trigger with no silence. Tolerate that attack-shape difference; separately assert no audible gap.
+    if (!(Math.abs(oQ[2] - oRef[2]) <= 8)) probs.push(`switch at ${oQ[2]} but loop boundary at ${oRef[2]}`);
     if (!(Math.abs(oQ[3] - oQ[2] - 2 * sr) <= 2)) probs.push(`queued song period ${(oQ[3] - oQ[2])} samples, want ${2 * sr}`);
+    // seamlessness: no run of silence (≥ 8 samples under 1e-4) straddling either boundary
+    const maxGap = (x, c) => { let g = 0, mg = 0; for (let i = c - 8; i < c + 16; i++) { if (Math.abs(x[i] ?? 0) < 1e-4) g++; else g = 0; mg = Math.max(mg, g); } return mg; };
+    if (maxGap(q.out.L, oQ[2]) >= 8) probs.push('audible silence gap at the queued switch');
+    if (maxGap(ref.out.L, oRef[2]) >= 8) probs.push('audible silence gap at the loop boundary');
     if (q.ens.getState().id !== 'B') probs.push(`state.id ${q.ens.getState().id} after the switch`);
     add('queue → seamless switch at the loop end', probs, `loop boundary sample ${oRef[2]} · switch ${oQ[2]} · next ${oQ[3]}`);
   } catch (e) { add('queue → seamless switch', [`threw ${e.message}`]); }
