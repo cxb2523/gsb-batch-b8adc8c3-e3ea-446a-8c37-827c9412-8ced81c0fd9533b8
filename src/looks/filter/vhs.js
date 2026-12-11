@@ -3,64 +3,64 @@
 // flicker along the bottom, under the recorder's own lettering (PLAY, the tape counter, the
 // tape speed) and the camcorder's date stamp. A drop winds the tape on or back for a moment,
 // bars of noise streaking through the picture; a beat knocks the tracking.
+//
+// The tape's state (see lib/vhs-tape.js) is the one thing the picture and the lettering
+// both read: the bars travel while the lettering says FF or REW, the counter counts the way
+// the lettering points, and a paused picture holds the tape, its counter and its noise
+// together. (The tape's noise only moves while it runs: `frameNo` comes from the tape's own
+// clock, not the page's, so a held picture's noise holds still with it.) The tape's rows and
+// the band of bad tracking are measured afresh when the screen's size or density changes;
+// the corners' lettering lays itself out again by itself (see lib/filter-osd.js).
 import { abs, clamp, cos, float, floor, fract, mat3, max, mix, mx_noise_float, rand, smoothstep, step, uniform, vec2, vec3, vec4 } from 'three/tsl';
 import { createCorners } from '../lib/filter-osd.js';
 import { groundOf, handOn } from '../lib/filter-ground.js';
 import { onsetOf, toDisplay, toLinear } from '../lib/filter-kit.js';
+import { bandCentre, createTape, tapeLines } from '../lib/vhs-tape.js';
 
 // Colour to the brightness and two colour-difference signals of analogue video, and back.
 // Given plain numbers, `mat3` reads them a row at a time, as matrices are written.
 const TO_YIQ = mat3(0.299, 0.587, 0.114, 0.596, -0.274, -0.322, 0.211, -0.523, 0.312);
 const TO_RGB = mat3(1, 0.956, 0.621, 1, -0.272, -0.647, 1, -1.106, 1.703);
 
-// One tape line every LINE CSS pixels. Colour is carried at a fraction of the brightness's
-// sharpness: it is averaged over CHROMA_TAPS taps spread across CHROMA_SPAN CSS pixels, and
-// arrives CHROMA_LAG pixels late, so it trails to the right of what it colours.
-const LINE = 2;
+// The share of the screen's height at the bottom where the heads switch, how many bars of
+// noise run through the picture on a wind, and how tall the band of bad tracking is as a
+// share of the picture.
+const HEAD = 0.02;
+const BARS = 3;
+const BAND = 0.022;
+
+// Colour is carried at a fraction of the brightness's sharpness: it is averaged over
+// CHROMA_TAPS taps spread across CHROMA_SPAN CSS pixels, and arrives CHROMA_LAG pixels late,
+// so it trails to the right of what it colours. How much colour survives the tape, and how
+// far blacks are lifted (display values).
 const CHROMA_TAPS = 8;
 const CHROMA_SPAN = 16;
 const CHROMA_LAG = 3;
-// How much colour survives the tape, and how far blacks are lifted (display values).
 const CHROMA_GAIN = 1.7;
 const LIFT = 0.055;
-// The share of the screen's height at the bottom where the heads switch.
-const HEAD = 0.02;
-// A seek: how long it lasts, in seconds, and how many bars of noise run through the picture.
-const SEEK_SECONDS = 1.15;
-const BARS = 3;
-
-const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
-const two = (n) => String(n).padStart(2, '0');
-// The tape counter, as hours, minutes and seconds: `0:12:34`.
-const counterOf = (seconds) => {
-  const s = Math.floor(seconds);
-  return `${Math.floor(s / 3600)}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}`;
-};
-// The camcorder's stamp: `2:05 PM` over `NOV.27 2026`.
-const clockOf = (d) => `${d.getHours() % 12 || 12}:${two(d.getMinutes())} ${d.getHours() < 12 ? 'AM' : 'PM'}`;
-const dateOf = (d) => `${MONTHS[d.getMonth()]}.${two(d.getDate())} ${d.getFullYear()}`;
-const ease = (from, to, x) => {
-  const t = Math.min(Math.max((x - from) / (to - from), 0), 1);
-  return t * t * (3 - 2 * t);
-};
 
 export default {
   name: 'vhs',
   build: (context) => {
-    const { colour, uv, resolution, pixelRatio, time } = context;
+    const { colour, uv, resolution, pixelRatio } = context;
     const osd = createCorners(context, { columns: 12, rows: 2 });
-    // A knock to the tracking (1 just after a beat), and the height of the tape it tears.
+
+    // The tape's state, as uniforms the picture reads, and as plain numbers the frame's
+    // code follows: where the counter stands, how strongly a wind shows, which way.
     const nudge = uniform(0);
     const bandAt = uniform(0.6);
-    // A seek: how strong (0 none, 1 in full), which way (1 on, -1 back), and how far into it.
     const seek = uniform(0);
     const way = uniform(1);
     const seekClock = uniform(0);
+    // The tape's faults change once a video frame, 30 times a second, and only while the
+    // tape runs: the frame's number holds while the picture is held, so a paused tape's
+    // noise is paused too.
+    const frameNo = uniform(0);
+    // The picture's tape rows in all, worked out afresh when the screen's size or density
+    // changes (see `fit`); screen point `at.y` times this is the tape line it falls on.
+    const rows = uniform(360);
 
     const css = pixelRatio.div(resolution.x);
-    // The noise and the tape's faults change once a video frame, 30 times a second.
-    const frameNo = floor(time.mul(30));
-
     // The camcorder wrote its stamp into the picture, so it plays back from the tape too.
     const stampInk = vec3(1, 0.74, 0.3);
     const recorded = (read) => (p) => {
@@ -72,12 +72,12 @@ export default {
     // The tape playing a picture read by `read(point)` (display values), at screen point
     // `at`; with `lettering`, the recorder's own lettering on top.
     const play = (read, at, lettering) => {
-      const lineH = pixelRatio.mul(LINE);
-      const line = floor(at.y.mul(resolution.y).div(lineH));
-      // The time base wanders a little, line to line.
-      const wobble = mx_noise_float(vec2(line.mul(0.045), time.mul(1.3))).mul(0.45);
+      const line = floor(at.y.mul(rows));
+      // The time base wanders a little, line to line, and the tape's faults only change
+      // while the tape runs (see `frameNo`).
+      const wobble = mx_noise_float(vec2(line.mul(0.045), frameNo)).mul(0.45);
       // A beat tears a few lines around the band sideways for a moment.
-      const band = float(1).sub(smoothstep(0.004, 0.025, abs(at.y.sub(bandAt)))).mul(nudge);
+      const band = float(1).sub(smoothstep(0.004, BAND, abs(at.y.sub(bandAt)))).mul(nudge);
       const tear = band.mul(rand(vec2(line, frameNo)).sub(0.3)).mul(14);
       // Where the heads switch, the bottom few lines are bent sideways, and the point
       // where they start jitters from frame to frame.
@@ -127,10 +127,12 @@ export default {
       let c = clamp(TO_RGB.mul(vec3(y, iq)), 0, 1);
       if (lettering) {
         const ink = osd.at(at);
+        // The recorder's own lettering is white, in the top corners; the camcorder's stamp
+        // in the bottom corner is written in its ink by `recorded` as the picture is read.
         c = mix(c, ink.rgb, ink.a.mul(step(at.y, 0.5)));
       }
       // Faint scanlines: each tape line darkest at its edges.
-      const across = fract(at.y.mul(resolution.y).div(lineH));
+      const across = fract(at.y.mul(rows));
       c = c.mul(float(0.955).add(cos(across.mul(Math.PI * 2)).mul(0.045)));
       return toLinear(c);
     };
@@ -138,49 +140,60 @@ export default {
     const ground = groundOf(context);
     const output = handOn(vec4(play(recorded((p) => colour.sample(p).rgb), uv, true), 1), (at) => play(recorded(ground), at, false));
 
-    // The counter starts at the page's own time, then runs with the tape.
-    let tape = null;
-    let seekFor = -1;
-    let forward = false;
+    const tape = createTape();
+    // Where on the picture the band of bad tracking sits, as a share of the tape's rows
+    // (kept as a spot, not a height, so a resize puts it back on a tape line).
+    let bandSpot = 0.6;
+    let laidSize = '';
     let shown = '';
     const beaten = onsetOf('beat');
     const dropped = onsetOf('drop');
 
-    function frame({ seconds, dt, shared }) {
+    // Works the tape's rows and the band's place out again when the screen's size or
+    // density has changed. Returns whether it changed. (The corners' own layout follows the
+    // screen's size by itself, see lib/filter-osd.js.)
+    function fit() {
+      const ratio = Math.max(1, pixelRatio.value);
+      const w = Math.max(1, resolution.value.x);
+      const h = Math.max(1, resolution.value.y);
+      const size = `${Math.round(w)}x${Math.round(h)}@${ratio}`;
+      const moved = size !== laidSize;
+      laidSize = size;
+      if (moved) {
+        const count = tapeLines({ height: h, ratio });
+        rows.value = count;
+        bandAt.value = bandCentre(bandSpot, count);
+      }
+      return moved;
+    }
+
+    function frame({ seconds, dt, shared, held = false }) {
       const signals = shared.signals;
-      const still = (shared.still?.value ?? 0) > 0.5;
-      if (tape === null) tape = seconds;
+      // The picture is held when it is paused (on silence, if asked to) or when less motion
+      // is asked for; the tape is held with it, so its counter, its noise and its bars all
+      // stand still together rather than only some of them.
+      const still = held || (shared.still?.value ?? 0) > 0.5;
+      fit();
+      // A beat knocks the tracking to somewhere new on the tape.
       if (beaten(signals) && !still) {
         nudge.value = 1;
-        bandAt.value = 0.12 + Math.random() * 0.72;
+        bandSpot = 0.12 + Math.random() * 0.72;
+        bandAt.value = bandCentre(bandSpot, rows.value);
       }
       nudge.value *= Math.exp(-dt / 0.2);
 
-      // Each drop winds the other way from the last.
-      if (dropped(signals) && seekFor < 0) {
-        seekFor = 0;
-        forward = !forward;
-        way.value = forward ? 1 : -1;
-      }
-      let speed = 1;
-      if (seekFor >= 0) {
-        seekFor += dt;
-        seekClock.value = seekFor;
-        // The bars flash through the picture, so with less motion asked for the tape
-        // winds with only its lettering to show it.
-        seek.value = still ? 0 : ease(0, 0.08, seekFor) * (1 - ease(SEEK_SECONDS - 0.3, SEEK_SECONDS, seekFor));
-        speed = forward ? 30 : -30;
-        if (seekFor >= SEEK_SECONDS) {
-          seekFor = -1;
-          seek.value = 0;
-        }
-      }
-      tape = Math.max(0, tape + dt * speed);
+      // A drop winds the tape on or back; the tape itself keeps its direction, its counter
+      // and its clock together, so the lettering and the bars cannot fall out of step.
+      if (dropped(signals)) tape.drop(still);
+      const state = tape.tick({ seconds, dt, still });
+      seek.value = state.seek;
+      way.value = state.way;
+      seekClock.value = state.seekClock;
+      // The tape's faults move on a video frame's beat, and hold while the tape is held.
+      frameNo.value = Math.floor(state.clock * 30);
 
-      const now = new Date();
-      const mode = seekFor < 0 ? 'PLAY ▶' : forward ? 'FF ▶▶' : 'REW ◀◀';
-      const lines = [mode, counterOf(tape), clockOf(now), dateOf(now)];
-      const key = lines.join('|');
+      const lines = tape.lines();
+      const key = tape.signature();
       if (key === shown) return;
       shown = key;
       osd.clear();

@@ -2014,7 +2014,7 @@ function frame(stamp) {
   shared.still.value = reducedMotion.matches ? 1 : 0;
   // What each part of the look is told once a frame.
   const palette = findPalette(values.palette);
-  const tick = { seconds, dt, heard: sounding, shared, values, camera: stage.camera, renderer: stage.renderer, palette, gradient: findGradient(palette, values.colours), setColours };
+  const tick = { seconds, dt, heard: sounding, held, shared, values, camera: stage.camera, renderer: stage.renderer, palette, gradient: findGradient(palette, values.colours), setColours };
   for (const entry of looking) entry?.frame?.(tick);
   for (const entry of filtering) entry.frame?.(tick);
   mesh.frame(ridge, tick);
