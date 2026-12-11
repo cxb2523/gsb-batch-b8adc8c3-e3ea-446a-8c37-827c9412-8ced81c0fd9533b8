@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import './Oscilloscope.css';
 
 export interface OscilloscopeProps {
@@ -29,6 +29,44 @@ export const Oscilloscope: React.FC<OscilloscopeProps> = ({
   canvasClassName = '',
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  // Bumped whenever the canvas backing store is resized so the draw effect
+  // re-runs instead of leaving the previous frame stretched over the new size.
+  const [resizeTick, setResizeTick] = useState(0);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const resizeCanvas = () => {
+      const rect = canvas.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      const nextWidth = Math.max(1, Math.round(rect.width * dpr));
+      const nextHeight = Math.max(1, Math.round(rect.height * dpr));
+      if (canvas.width !== nextWidth || canvas.height !== nextHeight) {
+        canvas.width = nextWidth;
+        canvas.height = nextHeight;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        }
+        setResizeTick(tick => tick + 1);
+      }
+    };
+
+    resizeCanvas();
+    window.addEventListener('resize', resizeCanvas);
+
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(resizeCanvas);
+      observer.observe(canvas);
+    }
+
+    return () => {
+      window.removeEventListener('resize', resizeCanvas);
+      observer?.disconnect();
+    };
+  }, []);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -37,87 +75,71 @@ export const Oscilloscope: React.FC<OscilloscopeProps> = ({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const draw = () => {
-      const canvasWidth = canvas.width / window.devicePixelRatio;
-      const canvasHeight = canvas.height / window.devicePixelRatio;
+    const dpr = window.devicePixelRatio || 1;
+    const canvasWidth = canvas.width / dpr;
+    const canvasHeight = canvas.height / dpr;
 
-      // Clear canvas
-      ctx.fillStyle = backgroundColor;
-      ctx.fillRect(0, 0, canvasWidth, canvasHeight);
+    // Clear canvas first so an empty buffer renders a stable blank panel
+    // rather than the previous waveform.
+    ctx.fillStyle = backgroundColor;
+    ctx.fillRect(0, 0, canvasWidth, canvasHeight);
 
-      // Draw grid
-      if (showGrid) {
-        ctx.strokeStyle = gridColor;
-        ctx.lineWidth = 1;
+    // Draw grid
+    if (showGrid) {
+      ctx.strokeStyle = gridColor;
+      ctx.lineWidth = 1;
 
-        // Horizontal grid lines
-        for (let i = 0; i <= 4; i++) {
-          const y = (canvasHeight / 4) * i;
-          ctx.beginPath();
-          ctx.moveTo(0, y);
-          ctx.lineTo(canvasWidth, y);
-          ctx.stroke();
-        }
-
-        // Vertical grid lines
-        for (let i = 0; i <= 8; i++) {
-          const x = (canvasWidth / 8) * i;
-          ctx.beginPath();
-          ctx.moveTo(x, 0);
-          ctx.lineTo(x, canvasHeight);
-          ctx.stroke();
-        }
+      // Horizontal grid lines
+      for (let i = 0; i <= 4; i++) {
+        const y = (canvasHeight / 4) * i;
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(canvasWidth, y);
+        ctx.stroke();
       }
 
-      // Draw waveform
-      ctx.lineWidth = lineWidth;
-      ctx.strokeStyle = color;
-      ctx.shadowBlur = 10;
-      ctx.shadowColor = color;
-      ctx.beginPath();
+      // Vertical grid lines
+      for (let i = 0; i <= 8; i++) {
+        const x = (canvasWidth / 8) * i;
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, canvasHeight);
+        ctx.stroke();
+      }
+    }
 
-      const sliceWidth = canvasWidth / bufferLength;
-      let x = 0;
+    // Guard against an empty / not-yet-ready buffer (divide-by-zero otherwise).
+    if (!bufferLength || dataArray.length === 0) {
+      return;
+    }
 
-      for (let i = 0; i < bufferLength; i++) {
-        const v = dataArray[i] / 128.0; // Normalize to 0-2
-        const y = (v * canvasHeight) / 2;
+    // Draw waveform
+    ctx.lineWidth = lineWidth;
+    ctx.strokeStyle = color;
+    ctx.shadowBlur = 10;
+    ctx.shadowColor = color;
+    ctx.beginPath();
 
-        if (i === 0) {
-          ctx.moveTo(x, y);
-        } else {
-          ctx.lineTo(x, y);
-        }
+    const sliceWidth = canvasWidth / bufferLength;
+    let x = 0;
 
-        x += sliceWidth;
+    for (let i = 0; i < bufferLength; i++) {
+      const v = dataArray[i] / 128.0; // Normalize to 0-2
+      const y = (v * canvasHeight) / 2;
+
+      if (i === 0) {
+        ctx.moveTo(x, y);
+      } else {
+        ctx.lineTo(x, y);
       }
 
-      ctx.lineTo(canvasWidth, canvasHeight / 2);
-      ctx.stroke();
-      ctx.shadowBlur = 0;
-    };
+      x += sliceWidth;
+    }
 
-    draw();
-  }, [dataArray, bufferLength, color, lineWidth, backgroundColor, gridColor, showGrid]);
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-
-    const resizeCanvas = () => {
-      const rect = canvas.getBoundingClientRect();
-      canvas.width = rect.width * window.devicePixelRatio;
-      canvas.height = rect.height * window.devicePixelRatio;
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.scale(window.devicePixelRatio, window.devicePixelRatio);
-      }
-    };
-
-    resizeCanvas();
-    window.addEventListener('resize', resizeCanvas);
-    return () => window.removeEventListener('resize', resizeCanvas);
-  }, []);
+    ctx.lineTo(canvasWidth, canvasHeight / 2);
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+  }, [dataArray, bufferLength, color, lineWidth, backgroundColor, gridColor, showGrid, resizeTick]);
 
   const containerClasses = [
     'modui-oscilloscope',

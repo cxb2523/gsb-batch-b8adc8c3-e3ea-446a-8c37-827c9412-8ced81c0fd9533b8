@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState, ReactNode } from 'react';
 import { useAudioContext } from '../../context/AudioContext';
 import { ModStreamRef } from '../../types/ModStream';
+import { useAudioAnalyser } from '../../hooks/useAudioAnalyser';
 
 export interface LevelMeterRenderProps {
   level: number; // Current RMS level (0-1)
@@ -25,136 +26,94 @@ export const LevelMeter: React.FC<LevelMeterProps> = ({
   children,
 }) => {
   const audioContext = useAudioContext();
-  const analyserRef = useRef<AnalyserNode | null>(null);
+
   const [level, setLevel] = useState(0);
   const [peak, setPeak] = useState(0);
   const [isClipping, setIsClipping] = useState(false);
-  const animationFrameRef = useRef<number | null>(null);
+
   const peakTimeoutRef = useRef<number | null>(null);
-  const currentInputNodeRef = useRef<AudioNode | null>(null);
-  const peakValueRef = useRef(0); // Track peak without causing re-renders
+  const peakValueRef = useRef(0); // Track peak without extra re-renders
+  // Latest props for use inside the per-frame callback without restarting it.
+  const clipThresholdRef = useRef(clipThreshold);
+  clipThresholdRef.current = clipThreshold;
+  const peakHoldTimeRef = useRef(peakHoldTime);
+  peakHoldTimeRef.current = peakHoldTime;
 
-  // Setup analyser and connection
-  useEffect(() => {
-    if (!audioContext) {
-      return;
+  const clearPeakHold = () => {
+    if (peakTimeoutRef.current !== null) {
+      window.clearTimeout(peakTimeoutRef.current);
+      peakTimeoutRef.current = null;
     }
+  };
 
-    let dataArray: Uint8Array | null = null;
+  const resetMeter = () => {
+    clearPeakHold();
+    peakValueRef.current = 0;
+    setLevel(0);
+    setPeak(0);
+    setIsClipping(false);
+  };
 
-    // Animation loop to calculate levels and check for input changes
-    const updateLevels = () => {
-      const inputNode = input.current?.audioNode;
+  const { isActive } = useAudioAnalyser(
+    audioContext,
+    input,
+    { fftSize, smoothingTimeConstant: 0.8 },
+    'timeDomain',
+    // Runs once per frame with fresh time-domain data. The hook reuses the
+    // buffer across frames, so deriving metrics here (rather than from a
+    // state effect keyed on the buffer) keeps updates flowing every frame.
+    (dataArray) => {
+      let sum = 0;
+      let maxVal = 0;
+      for (let i = 0; i < dataArray.length; i++) {
+        // Convert from 0-255 to -1 to 1
+        const normalized = (dataArray[i] - 128) / 128;
+        sum += normalized * normalized;
+        maxVal = Math.max(maxVal, Math.abs(normalized));
+      }
+      const rms = Math.sqrt(sum / dataArray.length);
+      setLevel(rms);
 
-      // Check if input node has changed
-      if (inputNode !== currentInputNodeRef.current) {
-        // Disconnect old analyser if exists
-        if (analyserRef.current) {
-          try {
-            analyserRef.current.disconnect();
-          } catch (e) {
-            // Already disconnected
-          }
-          analyserRef.current = null;
-        }
+      // Update peak if the current level is higher
+      if (maxVal > peakValueRef.current) {
+        peakValueRef.current = maxVal;
+        setPeak(maxVal);
+        setIsClipping(maxVal >= clipThresholdRef.current);
 
-        // Clear peak timeout
-        if (peakTimeoutRef.current) {
-          window.clearTimeout(peakTimeoutRef.current);
+        // Reset peak after the configured hold time
+        clearPeakHold();
+        peakTimeoutRef.current = window.setTimeout(() => {
+          setPeak(0);
+          setIsClipping(false);
+          peakValueRef.current = 0;
           peakTimeoutRef.current = null;
-        }
-
-        // If we have a new input node, create new analyser
-        if (inputNode) {
-          const analyser = audioContext.createAnalyser();
-          analyser.fftSize = fftSize;
-          analyser.smoothingTimeConstant = 0.8;
-          analyserRef.current = analyser;
-
-          // Setup data array
-          dataArray = new Uint8Array(analyser.frequencyBinCount);
-
-          // Connect input to analyser
-          inputNode.connect(analyser);
-
-          // Reset levels
-          setLevel(0);
-          setPeak(0);
-          setIsClipping(false);
-          peakValueRef.current = 0;
-        } else {
-          // No input, clear data
-          setLevel(0);
-          setPeak(0);
-          setIsClipping(false);
-          peakValueRef.current = 0;
-          dataArray = null;
-        }
-
-        currentInputNodeRef.current = inputNode || null;
+        }, peakHoldTimeRef.current);
       }
+    },
+  );
 
-      // Update levels if we have an analyser
-      if (analyserRef.current && dataArray) {
-        analyserRef.current.getByteTimeDomainData(dataArray as any);
+  // Reset all meter state whenever the analyser connection drops (input
+  // detached or reconnected) so a previous input's peak can never linger.
+  useEffect(() => {
+    if (!isActive) {
+      resetMeter();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isActive]);
 
-        // Calculate RMS (root mean square) level
-        let sum = 0;
-        let maxVal = 0;
-        for (let i = 0; i < dataArray.length; i++) {
-          // Convert from 0-255 to -1 to 1
-          const normalized = (dataArray[i] - 128) / 128;
-          sum += normalized * normalized;
-          maxVal = Math.max(maxVal, Math.abs(normalized));
-        }
-        const rms = Math.sqrt(sum / dataArray.length);
-
-        setLevel(rms);
-
-        // Update peak if current level is higher
-        if (maxVal > peakValueRef.current) {
-          peakValueRef.current = maxVal;
-          setPeak(maxVal);
-          setIsClipping(maxVal >= clipThreshold);
-
-          // Reset peak after hold time
-          if (peakTimeoutRef.current) {
-            window.clearTimeout(peakTimeoutRef.current);
-          }
-          peakTimeoutRef.current = window.setTimeout(() => {
-            setPeak(0);
-            setIsClipping(false);
-            peakValueRef.current = 0;
-          }, peakHoldTime);
-        }
-      }
-
-      animationFrameRef.current = requestAnimationFrame(updateLevels);
-    };
-
-    updateLevels();
-
-    // Cleanup
-    return () => {
-      if (animationFrameRef.current) {
-        cancelAnimationFrame(animationFrameRef.current);
-      }
-      if (peakTimeoutRef.current) {
-        window.clearTimeout(peakTimeoutRef.current);
-      }
-      if (analyserRef.current) {
-        analyserRef.current.disconnect();
-      }
-      analyserRef.current = null;
-      currentInputNodeRef.current = null;
-    };
-  }, [audioContext, input, fftSize, peakHoldTime, clipThreshold]);
+  // Clear any pending peak-hold timer on unmount.
+  useEffect(() => () => {
+    if (peakTimeoutRef.current !== null) {
+      window.clearTimeout(peakTimeoutRef.current);
+      peakTimeoutRef.current = null;
+    }
+  }, []);
 
   return <>{children({
     level,
     peak,
     isClipping,
-    isActive: !!analyserRef.current,
+    isActive,
   })}</>;
 };
 

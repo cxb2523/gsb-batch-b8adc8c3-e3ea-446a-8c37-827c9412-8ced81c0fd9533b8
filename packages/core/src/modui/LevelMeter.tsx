@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import './LevelMeter.css';
 
 export interface LevelMeterProps {
@@ -27,6 +27,9 @@ export const LevelMeter: React.FC<LevelMeterProps> = ({
   canvasClassName = '',
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  // Bumped whenever the canvas backing store is resized so the draw effect
+  // re-runs instead of leaving the previous frame stretched over the new size.
+  const [resizeTick, setResizeTick] = useState(0);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -133,7 +136,7 @@ export const LevelMeter: React.FC<LevelMeterProps> = ({
     };
 
     draw();
-  }, [level, peak, isClipping, orientation, backgroundColor, showScale]);
+  }, [level, peak, isClipping, orientation, backgroundColor, showScale, resizeTick]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -141,17 +144,33 @@ export const LevelMeter: React.FC<LevelMeterProps> = ({
 
     const resizeCanvas = () => {
       const rect = canvas.getBoundingClientRect();
-      canvas.width = rect.width * window.devicePixelRatio;
-      canvas.height = rect.height * window.devicePixelRatio;
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.scale(window.devicePixelRatio, window.devicePixelRatio);
+      const dpr = window.devicePixelRatio || 1;
+      const nextWidth = Math.max(1, Math.round(rect.width * dpr));
+      const nextHeight = Math.max(1, Math.round(rect.height * dpr));
+      if (canvas.width !== nextWidth || canvas.height !== nextHeight) {
+        canvas.width = nextWidth;
+        canvas.height = nextHeight;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        }
+        setResizeTick(tick => tick + 1);
       }
     };
 
     resizeCanvas();
     window.addEventListener('resize', resizeCanvas);
-    return () => window.removeEventListener('resize', resizeCanvas);
+
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(resizeCanvas);
+      observer.observe(canvas);
+    }
+
+    return () => {
+      window.removeEventListener('resize', resizeCanvas);
+      observer?.disconnect();
+    };
   }, []);
 
   const containerClasses = [
