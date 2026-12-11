@@ -59,6 +59,8 @@ const configuration = {
                     'unmimics',
                     'uvmapping',
                     'uvmappings',
+                    'webglcontextlost',
+                    'webglcontextrestored',
                     'webgpu'
                 ]
             }

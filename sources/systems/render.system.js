@@ -9,6 +9,66 @@ import {AABB, Actor, CONTEXT_TYPES, EVENT_TYPES, Mask, SHADER_PARAMETER_TYPES, S
 const $DATA_URL_IMAGE_PNG_BASE64_PIXEL_BLACK = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIW2NgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg==';
 
 /**
+ * The cache entry status for a texture that is currently loading.
+ * @type {number}
+ * @constant
+ * @private
+ */
+const $TEXTURE_CACHE_STATUS_LOADING = 0;
+
+/**
+ * The cache entry status for a texture that is ready to be rendered.
+ * @type {number}
+ * @constant
+ * @private
+ */
+const $TEXTURE_CACHE_STATUS_READY = 1;
+
+/**
+ * The cache entry status for a texture whose loading failed.
+ * @type {number}
+ * @constant
+ * @private
+ */
+const $TEXTURE_CACHE_STATUS_ERROR = 2;
+
+/**
+ * A texture cache entry tracking the loading state of a texture source.
+ * @typedef {object} TypeTextureCacheEntry
+ * @property {number} status The loading status of the entry.
+ * @property {WebGLTexture | null} texture The loaded WebGL texture, when ready.
+ * @property {Promise<WebGLTexture | null> | null} promise The in-flight loading promise.
+ */
+
+/**
+ * Normalizes a texture source into the stable key used by the texture cache.
+ * Resolving root-relative and relative sources against the document base URL
+ * ensures that the same image is never cached under different keys (for example
+ * the imported source and the resolved `Response.url`).
+ * @param {string} $texture The texture source.
+ * @returns {string} The normalized cache key.
+ * @private
+ */
+function $getTextureCacheKey($texture) {
+
+    let base = 'http://localhost/';
+
+    if (typeof window !== 'undefined' && typeof window.location !== 'undefined') {
+
+        base = window.location.href;
+    }
+
+    try {
+
+        return new URL($texture, base).href;
+    }
+    catch {
+
+        return $texture;
+    }
+}
+
+/**
  * Creates render systems.
  *
  * @example
@@ -62,11 +122,18 @@ class SystemRender extends System {
     $bufferVertices;
 
     /**
-     * Stores the cache of the texture assets.
-     * @type {Map<string, WebGLTexture>}
+     * Stores the cache of the texture assets, keyed by normalized texture source.
+     * @type {Map<string, TypeTextureCacheEntry>}
      * @private
      */
     $cacheTextures;
+
+    /**
+     * Stores the texture cache keys that must never be released (built-in fallbacks).
+     * @type {Set<string>}
+     * @private
+     */
+    $cacheTexturesProtected;
 
     /**
      * Stores the canvas element.
@@ -74,6 +141,13 @@ class SystemRender extends System {
      * @private
      */
     $canvas;
+
+    /**
+     * Stores whether the WebGL context is currently lost.
+     * @type {boolean}
+     * @private
+     */
+    $contextLost;
 
     /**
      * Stores the background color.
@@ -199,12 +273,15 @@ class SystemRender extends System {
         super();
 
         this.$loseContext = this.$loseContext.bind(this);
+        this.$onContextLost = this.$onContextLost.bind(this);
+        this.$onContextRestored = this.$onContextRestored.bind(this);
         this.$setFocus = this.$setFocus.bind(this);
 
         this.$color = $color.clone();
         this.$container = $container;
         this.$framing = $framing.clone();
 
+        this.$contextLost = false;
         this.$resized = false;
     }
 
@@ -475,6 +552,20 @@ class SystemRender extends System {
     }
 
     /**
+     * Configures the default WebGL state of the context.
+     * @private
+     */
+    $configureContext() {
+
+        this.$context.frontFace(this.$context.CW);
+        this.$context.enable(this.$context.CULL_FACE);
+        this.$context.cullFace(this.$context.BACK);
+
+        this.$context.enable(this.$context.BLEND);
+        this.$context.blendFunc(this.$context.SRC_ALPHA, this.$context.ONE_MINUS_SRC_ALPHA);
+    }
+
+    /**
      * Initiates the canvas context.
      * @private
      */
@@ -485,12 +576,7 @@ class SystemRender extends System {
             'antialias': false
         });
 
-        this.$context.frontFace(this.$context.CW);
-        this.$context.enable(this.$context.CULL_FACE);
-        this.$context.cullFace(this.$context.BACK);
-
-        this.$context.enable(this.$context.BLEND);
-        this.$context.blendFunc(this.$context.SRC_ALPHA, this.$context.ONE_MINUS_SRC_ALPHA);
+        this.$configureContext();
 
         this.$createProgram(Shader);
 
@@ -507,35 +593,81 @@ class SystemRender extends System {
         this.$texturePlaceholder = this.$createTextureDefault(new Vector3(127, 127, 127), SystemRender.UNIT_TEXTURE_1);
         this.$textureBlack = this.$createTextureDefault(new Vector3(0, 0, 0), SystemRender.UNIT_TEXTURE_2);
 
+        this.$canvas.addEventListener(EVENT_TYPES.NATIVE.WEBGL_CONTEXT_LOST, this.$onContextLost);
+        this.$canvas.addEventListener(EVENT_TYPES.NATIVE.WEBGL_CONTEXT_RESTORED, this.$onContextRestored);
+
         window.addEventListener(EVENT_TYPES.NATIVE.BEFORE_UNLOAD, this.$loseContext);
     }
 
     /**
      * Loads the texture from the given texture file content.
      * @param {Response} $content The texture file content.
+     * @param {string} $key The normalized cache key of the texture.
      * @param {number} $unitTexture The target texture unit.
      * @returns {Promise<WebGLTexture>}
      * @private
      */
-    $loadTexture($content, $unitTexture) {
+    $loadTexture($content, $key, $unitTexture) {
 
-        const promise = new Promise(($resolve) => {
+        return $content.blob()
+        .then(($blob) => (createImageBitmap($blob)))
+        .then(($textureBitmap) => {
 
-            $content.blob()
-            .then(($blob) => (createImageBitmap($blob)))
-            .then(($textureBitmap) => {
+            const texture = this.$createTexture($textureBitmap, $unitTexture);
 
-                const texture = this.$createTexture($textureBitmap, $unitTexture);
+            $textureBitmap.close();
 
-                $textureBitmap.close();
+            this.$setTextureCacheReady($key, texture);
 
-                this.$cacheTextures.set($content.url, texture);
-
-                $resolve(texture);
-            });
+            return texture;
         });
+    }
 
-        return promise;
+    /**
+     * Handles the loss of the WebGL context. Rendering is paused until the
+     * context is restored and every GPU resource is rebuilt.
+     * @param {WebGLContextEvent} $event The context lost event.
+     * @private
+     */
+    $onContextLost($event) {
+
+        $event.preventDefault();
+
+        this.$contextLost = true;
+    }
+
+    /**
+     * Handles the restoration of the WebGL context by recreating the program,
+     * the buffers and the default textures, and by dropping every cached texture
+     * record so that the current scene reloads its assets on the next frames.
+     * @private
+     */
+    $onContextRestored() {
+
+        this.$contextLost = false;
+
+        this.$configureContext();
+
+        this.$createProgram(Shader);
+
+        this.$context.useProgram(this.$program);
+
+        this.$createLocationsUniform(this.$program, Shader);
+        this.$createLocationsAttribute(this.$program, Shader);
+
+        this.$createBufferVertices();
+        this.$createIndices();
+
+        this.$mappingBuffersUvs.clear();
+
+        this.$maskPlaceholder = this.$createMaskDefault();
+
+        this.$texturePlaceholder = this.$createTextureDefault(new Vector3(127, 127, 127), SystemRender.UNIT_TEXTURE_1);
+        this.$textureBlack = this.$createTextureDefault(new Vector3(0, 0, 0), SystemRender.UNIT_TEXTURE_2);
+
+        this.$cacheTextures.clear();
+        this.$cacheTexturesProtected.clear();
+        this.$cacheTexturesProtected.add($getTextureCacheKey(this.$maskPlaceholder.sprite.texture));
     }
 
     /**
@@ -558,22 +690,201 @@ class SystemRender extends System {
     }
 
     /**
-     * Prepares the texture from the given texture source.
+     * Gets the cache entry of the given texture source, creating it in the
+     * loading state when it is unknown.
+     * @param {string} $texture The texture source.
+     * @returns {{key: string, entry: TypeTextureCacheEntry}} The normalized key and its entry.
+     * @private
+     */
+    $getTextureCacheEntry($texture) {
+
+        const key = $getTextureCacheKey($texture);
+
+        let entry = this.$cacheTextures.get(key);
+
+        if (typeof entry === 'undefined') {
+
+            entry = {
+
+                promise: null,
+                status: $TEXTURE_CACHE_STATUS_LOADING,
+                texture: null
+            };
+
+            this.$cacheTextures.set(key, entry);
+        }
+
+        return {entry, key};
+    }
+
+    /**
+     * Checks whether a cache entry holds a texture usable with the current context.
+     * @param {TypeTextureCacheEntry} $entry The cache entry.
+     * @returns {boolean}
+     * @private
+     */
+    $isTextureEntryReady($entry) {
+
+        return $entry.status === $TEXTURE_CACHE_STATUS_READY
+        && $entry.texture !== null
+        && this.$context.isTexture($entry.texture) === true;
+    }
+
+    /**
+     * Starts the fetch and the GPU upload of a texture source and commits the
+     * cache entry when the loading settles.
+     * @param {string} $texture The texture source.
+     * @param {string} $key The normalized cache key.
+     * @param {number} $unitTexture The target texture unit.
+     * @returns {Promise<WebGLTexture | null>}
+     * @private
+     */
+    $fetchTexture($texture, $key, $unitTexture) {
+
+        return fetch($texture)
+        .then(($content) => (this.$loadTexture($content, $key, $unitTexture)))
+        .catch(() => {
+
+            this.$setTextureCacheStatus($key, $TEXTURE_CACHE_STATUS_ERROR);
+
+            return null;
+        });
+    }
+
+    /**
+     * Prepares the texture from the given texture source. Multiple actors sharing
+     * the same source share a single cache entry and a single loading request.
      * @param {string} $texture The texture source.
      * @param {number} $unitTexture The target texture unit.
+     * @returns {TypeTextureCacheEntry} The cache entry of the texture.
      * @private
      */
     $prepareTexture($texture, $unitTexture) {
 
-        if (this.$cacheTextures.has($texture) === true) {
+        const {entry} = this.$getTextureCacheEntry($texture);
+
+        if (entry.status === $TEXTURE_CACHE_STATUS_READY) {
+
+            return entry;
+        }
+
+        if (entry.status === $TEXTURE_CACHE_STATUS_LOADING && entry.promise !== null) {
+
+            return entry;
+        }
+
+        entry.status = $TEXTURE_CACHE_STATUS_LOADING;
+        entry.promise = this.$fetchTexture($texture, $getTextureCacheKey($texture), $unitTexture);
+
+        return entry;
+    }
+
+    /**
+     * Releases the GPU textures and UV mapping buffers that are no longer
+     * referenced by the current stage, keeping the resources aligned with the
+     * current scene and the video memory usage stable across replacements and
+     * stage rebuilds.
+     * @param {Stage} $stage The current stage.
+     * @private
+     */
+    $releaseUnusedResources($stage) {
+
+        const textureKeysUsed = new Set(this.$cacheTexturesProtected);
+        const mappingKeysUsed = new Set();
+
+        $stage.actors.forEach(($actor) => {
+
+            if ($actor.hasSprite() === true) {
+
+                textureKeysUsed.add($getTextureCacheKey($actor.sprite.texture));
+                mappingKeysUsed.add(this.$getKeyMappingBuffersUvs($actor));
+            }
+        });
+
+        /*
+         * Every mask registered on the stage belongs to the current scene graph,
+         * even when it is temporarily not attached to an actor; keeping its
+         * texture cached means re-attaching it neither reloads nor flickers.
+         */
+        $stage.masks.forEach(($mask) => {
+
+            textureKeysUsed.add($getTextureCacheKey($mask.sprite.texture));
+        });
+
+        this.$cacheTextures.forEach(($entry, $key) => {
+
+            if ($entry.status === $TEXTURE_CACHE_STATUS_READY && textureKeysUsed.has($key) === false) {
+
+                if ($entry.texture !== null) {
+
+                    this.$context.deleteTexture($entry.texture);
+                }
+
+                this.$cacheTextures.delete($key);
+            }
+        });
+
+        this.$mappingBuffersUvs.forEach(($buffer, $key) => {
+
+            if (mappingKeysUsed.has($key) === false) {
+
+                this.$context.deleteBuffer($buffer);
+
+                this.$mappingBuffersUvs.delete($key);
+            }
+        });
+    }
+
+    /**
+     * Marks a cache entry as ready with its loaded texture.
+     * @param {string} $key The normalized cache key.
+     * @param {WebGLTexture} $texture The loaded WebGL texture.
+     * @private
+     */
+    $setTextureCacheReady($key, $texture) {
+
+        if (this.$context instanceof WebGL2RenderingContext && this.$context.isTexture($texture) === false) {
 
             return;
         }
 
-        this.$cacheTextures.set($texture, undefined);
+        let entry = this.$cacheTextures.get($key);
 
-        fetch($texture)
-        .then(($content) => (this.$loadTexture($content, $unitTexture)));
+        if (typeof entry === 'undefined') {
+
+            entry = {
+
+                promise: null,
+                status: $TEXTURE_CACHE_STATUS_LOADING,
+                texture: null
+            };
+
+            this.$cacheTextures.set($key, entry);
+        }
+
+        entry.status = $TEXTURE_CACHE_STATUS_READY;
+        entry.texture = $texture;
+    }
+
+    /**
+     * Updates the status of a cache entry.
+     * @param {string} $key The normalized cache key.
+     * @param {number} $status The status to set.
+     * @private
+     */
+    $setTextureCacheStatus($key, $status) {
+
+        const entry = this.$cacheTextures.get($key);
+
+        if (typeof entry !== 'undefined') {
+
+            entry.status = $status;
+
+            if ($status === $TEXTURE_CACHE_STATUS_ERROR) {
+
+                entry.texture = null;
+            }
+        }
     }
 
     /**
@@ -753,6 +1064,20 @@ class SystemRender extends System {
 
         window.removeEventListener(EVENT_TYPES.NATIVE.BEFORE_UNLOAD, this.$loseContext);
 
+        if (typeof this.$canvas !== 'undefined' && this.$canvas !== null) {
+
+            this.$canvas.removeEventListener(EVENT_TYPES.NATIVE.WEBGL_CONTEXT_LOST, this.$onContextLost);
+            this.$canvas.removeEventListener(EVENT_TYPES.NATIVE.WEBGL_CONTEXT_RESTORED, this.$onContextRestored);
+        }
+
+        if (typeof this.$context === 'undefined' || this.$context === null) {
+
+            this.$cacheTextures.clear();
+            this.$cacheTexturesProtected.clear();
+
+            return;
+        }
+
         this.$context.deleteBuffer(this.$bufferVertices);
 
         Array.from(this.$mappingBuffersUvs.values()).forEach(($buffer) => {
@@ -763,10 +1088,16 @@ class SystemRender extends System {
         this.$context.deleteTexture(this.$textureBlack);
         this.$context.deleteTexture(this.$texturePlaceholder);
 
-        this.$cacheTextures.forEach(($texture) => {
+        this.$cacheTextures.forEach(($entry) => {
 
-            this.$context.deleteTexture($texture);
+            if ($entry.texture !== null) {
+
+                this.$context.deleteTexture($entry.texture);
+            }
         });
+
+        this.$cacheTextures.clear();
+        this.$cacheTexturesProtected.clear();
 
         this.$context.deleteShader(this.$shaderFragment);
         this.$context.deleteShader(this.$shaderVertex);
@@ -835,7 +1166,8 @@ class SystemRender extends System {
     }
 
     /**
-     * Checks if the system has loaded the given asset.
+     * Checks if the system has loaded the given asset. A texture still loading
+     * (or that failed to load) is not considered loaded.
      * @param {string} $asset The asset source.
      * @returns {boolean}
      * @public
@@ -847,11 +1179,16 @@ class SystemRender extends System {
             this.initiate();
         }
 
-        return this.$cacheTextures.has($asset) === true;
+        const entry = this.$cacheTextures.get($getTextureCacheKey($asset));
+
+        return typeof entry !== 'undefined'
+        && entry.status === $TEXTURE_CACHE_STATUS_READY
+        && entry.texture !== null;
     }
 
     /**
-     * Loads the texture from the given texture file content.
+     * Loads the texture from the given texture file content. Concurrent requests
+     * for the same source share the in-flight loading and the resulting texture.
      * @param {Response} $content The texture file content.
      * @returns {Promise<WebGLTexture>}
      * @public
@@ -863,21 +1200,40 @@ class SystemRender extends System {
             this.initiate();
         }
 
-        if (this.$cacheTextures.has($content.url) === true) {
+        const key = $getTextureCacheKey($content.url);
+        const entry = this.$cacheTextures.get(key);
 
-            const promise = new Promise(($resolve) => {
+        if (typeof entry !== 'undefined') {
 
-                const texture = this.$cacheTextures.get($content.url);
+            if (entry.status === $TEXTURE_CACHE_STATUS_READY && entry.texture !== null) {
 
-                $resolve(texture);
-            });
+                return Promise.resolve(entry.texture);
+            }
 
-            return promise;
+            if (entry.status === $TEXTURE_CACHE_STATUS_LOADING && entry.promise !== null) {
+
+                return entry.promise;
+            }
         }
 
-        this.$cacheTextures.set($content.url, undefined);
+        const newEntry = {
 
-        return this.$loadTexture($content, this.$context.TEXTURE0 + SystemRender.UNIT_TEXTURE_0);
+            promise: null,
+            status: $TEXTURE_CACHE_STATUS_LOADING,
+            texture: null
+        };
+
+        this.$cacheTextures.set(key, newEntry);
+
+        newEntry.promise = this.$loadTexture($content, key, this.$context.TEXTURE0 + SystemRender.UNIT_TEXTURE_0)
+        .catch(() => {
+
+            this.$setTextureCacheStatus(key, $TEXTURE_CACHE_STATUS_ERROR);
+
+            return null;
+        });
+
+        return newEntry.promise;
     }
 
     /**
@@ -887,13 +1243,17 @@ class SystemRender extends System {
     onInitiate() {
 
         this.$cacheTextures = new Map();
+        this.$cacheTexturesProtected = new Set();
         this.$indices = 0;
         this.$locationsAttribute = new Map();
         this.$locationsUniform = new Map();
         this.$mappingBuffersUvs = new Map();
+        this.$contextLost = false;
 
         this.$initiateCanvas();
         this.$initiateContext();
+
+        this.$cacheTexturesProtected.add($getTextureCacheKey(this.$maskPlaceholder.sprite.texture));
 
         this.$resizeObserver = new ResizeObserver(this.$resize.bind(this));
         this.$resizeObserver.observe(this.$container);
@@ -927,6 +1287,11 @@ class SystemRender extends System {
 
         void $timetick;
 
+        if (this.$contextLost === true || typeof this.$context === 'undefined') {
+
+            return;
+        }
+
         this.$resetCanvas(this.$canvas.width, this.$canvas.height);
 
         this.$sendUniform(Shader, Shader.UNIFORM_ASPECT, [this.$canvas.width, this.$canvas.height]);
@@ -953,20 +1318,20 @@ class SystemRender extends System {
                 mask = $stage.getMask($actor.mask);
             }
 
-            this.$prepareTexture($actor.sprite.texture, this.$context.TEXTURE0 + SystemRender.UNIT_TEXTURE_1);
-            this.$prepareTexture(mask.sprite.texture, this.$context.TEXTURE0 + SystemRender.UNIT_TEXTURE_2);
+            const entrySprite = this.$prepareTexture($actor.sprite.texture, this.$context.TEXTURE0 + SystemRender.UNIT_TEXTURE_1);
+            const entryMask = this.$prepareTexture(mask.sprite.texture, this.$context.TEXTURE0 + SystemRender.UNIT_TEXTURE_2);
 
             let textureSprite = this.$texturePlaceholder;
             let textureMask = this.$textureBlack;
 
-            if (this.$cacheTextures.has($actor.sprite.texture) === true) {
+            if (this.$isTextureEntryReady(entrySprite) === true) {
 
-                textureSprite = this.$cacheTextures.get($actor.sprite.texture);
+                textureSprite = entrySprite.texture;
             }
 
-            if (this.$cacheTextures.has(mask.sprite.texture) === true) {
+            if (this.$isTextureEntryReady(entryMask) === true) {
 
-                textureMask = this.$cacheTextures.get(mask.sprite.texture);
+                textureMask = entryMask.texture;
             }
 
             this.$context.activeTexture(this.$context.TEXTURE0 + SystemRender.UNIT_TEXTURE_1);
@@ -994,6 +1359,8 @@ class SystemRender extends System {
 
             this.$context.drawElements(this.$context.TRIANGLE_FAN, this.$indices, this.$context.UNSIGNED_INT, 0);
         });
+
+        this.$releaseUnusedResources($stage);
 
         this.$resized = false;
     }

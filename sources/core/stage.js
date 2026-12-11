@@ -70,6 +70,16 @@ class Stage extends Preloadable {
     }
 
     /**
+     * Gets the current masks.
+     * @type {Map<string, Mask>}
+     * @public
+     */
+    get masks() {
+
+        return this.$masks;
+    }
+
+    /**
      * Gets the current engine.
      * @type {Engine}
      * @public

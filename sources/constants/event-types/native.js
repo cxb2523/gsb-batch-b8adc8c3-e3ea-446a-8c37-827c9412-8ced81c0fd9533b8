@@ -65,6 +65,24 @@ const GAMEPAD_DISCONNECTED = 'gamepaddisconnected';
  */
 const READING = 'reading';
 
+/**
+ * The native 'WEBGL_CONTEXT_LOST' event type.
+ * @type {'webglcontextlost'}
+ * @constant
+ *
+ * @memberof module:EVENT_TYPES/NATIVE
+ */
+const WEBGL_CONTEXT_LOST = 'webglcontextlost';
+
+/**
+ * The native 'WEBGL_CONTEXT_RESTORED' event type.
+ * @type {'webglcontextrestored'}
+ * @constant
+ *
+ * @memberof module:EVENT_TYPES/NATIVE
+ */
+const WEBGL_CONTEXT_RESTORED = 'webglcontextrestored';
+
 export {
 
     BEFORE_UNLOAD,
@@ -73,5 +91,7 @@ export {
     CONTEXT_MENU,
     GAMEPAD_CONNECTED,
     GAMEPAD_DISCONNECTED,
-    READING
+    READING,
+    WEBGL_CONTEXT_LOST,
+    WEBGL_CONTEXT_RESTORED
 };
