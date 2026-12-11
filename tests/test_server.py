@@ -1077,3 +1077,49 @@ def test_web_files_are_always_revalidated(client):
     for path in ("/", "/app.js", "/deck.js"):
         r = client.get(path)
         assert r.status_code == 200 and r.headers["cache-control"] == "no-cache", path
+
+
+def test_all_three_modes_of_one_map_share_one_stretch(client, monkeypatch):
+    """Voice/Beat/Both under one time map: the deck render and the two stem renders all exist,
+    are the same length, and a repeat request does no further time stretch (cached)."""
+    a = IDS[0]
+    client.post("/api/playing", json={"id": a})
+    _fake_stems(a)
+    # Commit a stretched map for the song (identity would never run Rubber Band at all).
+    from autodeck.render import time_map_for
+    from autodeck.planner import Transition
+    s = client.engine.by_id(a)
+    tr_ = Transition("blend", "x", s.id, 0.0, s.analysis.play_start, 8.0, 1.04)
+    client.engine.maps[a] = time_map_for(s, tr_)
+    calls = []
+    import pyrubberband
+    real = pyrubberband.timemap_stretch
+
+    def counting(*args, **kw):
+        calls.append(1)
+        return real(*args, **kw)
+
+    monkeypatch.setattr("pyrubberband.timemap_stretch", counting)
+    deck = client.get(f"/api/deck/{a}").json()
+    voc = client.get(f"/api/stem/{a}/vocals").json()
+    inst = client.get(f"/api/stem/{a}/instrumental").json()
+    assert len(calls) == 3  # one pass per distinct output (main, vocals, instrumental)
+    from autodeck.library import song_dir
+    frames = {sf.info(song_dir(a) / p.rsplit("/", 1)[1]).frames for p in (deck["url"], voc["url"], inst["url"])}
+    assert len(frames) == 1  # main + both stems identical length: they line up
+    # Same three again: cached, no stretch.
+    for p in (deck["url"], voc["url"], inst["url"]):
+        assert client.get(p).status_code == 200
+    assert len(calls) == 3
+
+
+def test_voice_beat_unavailable_without_stems_is_a_clear_409_not_silence(client):
+    """No stems yet: the switch endpoint says so (409 with a reason) instead of playing a
+    silent stem. Both (the plain song) is always available."""
+    a = IDS[0]
+    client.post("/api/playing", json={"id": a})
+    assert client.get(f"/api/stem/{a}/vocals").status_code == 409
+    assert client.get(f"/api/stem/{a}/instrumental").status_code == 409
+    assert client.get(f"/api/deck/{a}").status_code == 200
+    deck = client.get(f"/api/deck/{a}").json()
+    assert deck["url"].endswith(".wav") and "-vocals" not in deck["url"]

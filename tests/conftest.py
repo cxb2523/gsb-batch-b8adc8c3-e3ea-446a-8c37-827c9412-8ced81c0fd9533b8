@@ -1,4 +1,31 @@
+import shutil
+
 import pytest
+
+# Tests that render audio call the `rubberband` CLI through pyrubberband. A dev box has it
+# (brew install rubberband); CI and Windows often don't. When it's missing, swap the CLI call
+# for a numpy linear time-map stretch, so the render/planner/engine paths still run. The real
+# CLI is exercised by the slow onset test on a machine that has it.
+_HAS_RB = shutil.which("rubberband") is not None
+
+
+@pytest.fixture(autouse=True)
+def _rubberband_stub(monkeypatch):
+    if _HAS_RB:
+        return
+    import numpy as np
+
+    def _linear(y, sr, time_map, rbargs=None):
+        src = np.asarray(time_map, dtype=float)[:, 0]
+        dst = np.asarray(time_map, dtype=float)[:, 1]
+        n_out = int(round(dst[-1]))
+        pos = np.interp(np.arange(n_out), dst, src)
+        i0 = np.clip(np.floor(pos).astype(int), 0, len(y) - 1)
+        i1 = np.clip(i0 + 1, 0, len(y) - 1)
+        frac = (pos - i0).reshape((-1,) + (1,) * (np.asarray(y).ndim - 1))
+        return (y[i0] * (1 - frac) + y[i1] * frac).astype(np.asarray(y).dtype)
+
+    monkeypatch.setattr("pyrubberband.timemap_stretch", _linear)
 
 
 @pytest.fixture

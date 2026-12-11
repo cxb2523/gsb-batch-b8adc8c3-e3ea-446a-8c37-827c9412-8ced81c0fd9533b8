@@ -48,3 +48,12 @@ test('the switch: stems needed for Voice/Beat, locked during a mix like everythi
   assert.deepEqual(stemsOpen({ manual: true, plan: null, now: 0, stems: 'ready' }), locked);
   assert.equal(stemsOpen({ manual: false, plan: { T0 }, now: T0 - 10, stems: 'ready' }).open, true); // planned, not yet locked
 });
+
+test('switching back to Both ramps to exactly the main render alone (gain 1, stems 0)', () => {
+  // The main source keeps playing the whole time (a mode switch only moves gains), so after the
+  // crossfade Both is the same decoded buffer at the same position: sample-identical to before.
+  const g = modeGains('both');
+  assert.equal(g.main, 1); assert.equal(g.voc, 0); assert.equal(g.inst, 0);
+  // Every non-Both mode mutes main (so a stem never plays mixed with the full song).
+  for (const m of ['voice', 'beat']) assert.equal(modeGains(m).main, 0);
+});

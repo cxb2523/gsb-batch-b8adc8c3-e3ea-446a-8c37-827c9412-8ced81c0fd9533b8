@@ -167,13 +167,16 @@ export class Deck {
     this.stems[name] = s;
   }
 
-  /** The Voice/Beat switch: a STEM_FADE crossfade from wherever the gains are now. */
+  /** The Voice/Beat switch: a STEM_FADE crossfade from wherever the gains are now.
+   * cancelAndHold keeps the exact mid-ramp value (a second tap during the 20 ms fade, or an
+   * automation event still pending from a plan, would otherwise snap `.value`, which only
+   * tracks the last rendered quantum, not this instant: a click/level jump). Fallback re-sets. */
   setMode(mode, now) {
     this.mode = mode;
     for (const [k, v] of Object.entries(modeGains(mode))) {
       const p = this.mix[k].gain;
-      p.cancelScheduledValues(now);
-      p.setValueAtTime(p.value, now);
+      if (p.cancelAndHoldAtTime) p.cancelAndHoldAtTime(now);
+      else { const cur = p.value; p.cancelScheduledValues(now); p.setValueAtTime(cur, now); }
       p.linearRampToValueAtTime(v, now + STEM_FADE);
     }
   }

@@ -66,6 +66,16 @@ def activity(song_id: str) -> list[float] | None:
         return None
 
 
+def touch(song_id: str) -> None:
+    """Mark the stems as used now (prune evicts the least recently *used*, not just the
+    least recently made). A song played long after it was split must not be dropped the
+    moment it stops being wanted. Best-effort: no stems / a locked file just means no touch."""
+    try:
+        _meta(song_id).touch()
+    except OSError:
+        pass
+
+
 def _model_file() -> Path:
     installed = config.installed_model(MODEL_FILE)
     if installed:
@@ -171,10 +181,19 @@ def separate(song_id: str) -> None:
 
 
 def prune(keep: set[str], max_songs: int = MAX_SONGS) -> int:
-    """Delete the stems of the songs separated longest ago beyond max_songs, never one in `keep`."""
+    """Bound the number of songs with stems to `max_songs`, evicting the least recently *used*
+    first (stems.json's mtime is bumped by touch() when a song plays). A song in `keep` (playing
+    or about to play) is never evicted, even above the cap: the cap is a disk bound, not a
+    promise the queue can be starved to honour. Returns how many songs lost their stems."""
     metas = sorted(config.library_root().glob("*/stems.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+    # Newest-first: the wanted ones always stay; of the rest, keep the newest (max_songs - keep)
+    # and drop everything older. len(keep) <= max_songs in practice (on air + STEMS_AHEAD), so the
+    # total lands at max_songs; if the queue ever asked for more, they all survive (safe > small).
+    protected = [p for p in metas if p.parent.name in keep]
+    rest = [p for p in metas if p.parent.name not in keep]
+    doomed = rest[max(0, max_songs - len(protected)):]
     gone = 0
-    for m in [p for p in metas if p.parent.name not in keep][max(0, max_songs - len(keep)):]:
+    for m in doomed:
         for name in NAMES:
             path(m.parent.name, name).unlink(missing_ok=True)
         m.unlink(missing_ok=True)

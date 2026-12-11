@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import tempfile
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -119,6 +120,24 @@ LOUDNESS_TARGET = -14.0  # LUFS
 MAX_GAIN_DB = 20.0       # a near-silent or broken file is never boosted absurdly
 PEAK_CEILING = 0.98      # boosting never pushes a sample past this (no clipping)
 
+# One render per (song, map, stem) at a time. /api/deck, /api/transition, /api/stem and a Vocal
+# swap's instrumental can all ask for the same file within a second of each other (the deck fetch,
+# the exit plan, the Voice/Beat switch), and each Rubber Band pass takes seconds. Two threads
+# writing the same WAV both pay the cost, and the last os.replace wins with a whole file either
+# way; the lock makes the second caller wait for the first and then take the cached file. Keyed by
+# the output file name (song id + map hash + stem), so the three play modes of one map share it.
+_render_locks: dict[str, threading.Lock] = {}
+_render_locks_mu = threading.Lock()
+
+
+def _render_lock(out: Path) -> threading.Lock:
+    key = str(out)
+    with _render_locks_mu:
+        lock = _render_locks.get(key)
+        if lock is None:
+            lock = _render_locks[key] = threading.Lock()
+        return lock
+
 
 def _hash(tm: TimeMap) -> str:
     # Rounded so float noise doesn't bust the cache; version so re-analysis re-renders;
@@ -146,49 +165,67 @@ def _loudness_gain(y: np.ndarray, sr: int) -> float:
     return min(gain, PEAK_CEILING / peak) if peak > 0 else gain
 
 
-def _trimmed(src: Path, tm: TimeMap) -> tuple[np.ndarray, int]:
-    y, sr = sf.read(src, dtype="float32", always_2d=False)
-    return y[int(round(tm.points[0][0] * sr)): int(round(tm.points[-1][0] * sr))], sr
+def _trimmed(src: Path, tm: TimeMap, sr: int | None = None) -> tuple[np.ndarray, int]:
+    """The part of `src` between play_start and play_end, resampled to `sr` when it is given
+    (so the stems, which live at 48 kHz, can go through the main render's sample-rate path)."""
+    y, file_sr = sf.read(src, dtype="float32", always_2d=False)
+    if sr is not None and file_sr != sr:
+        # Same resampler stems.separate uses, so the two only differ by their own encode.
+        y = stems._resample(y, file_sr, sr)
+        file_sr = sr
+    return y[int(round(tm.points[0][0] * file_sr)): int(round(tm.points[-1][0] * file_sr))], file_sr
 
 
 def render(song: Song, tm: TimeMap, stem: str | None = None) -> Path:
     """The song (or one of its stems: "vocals" | "instrumental", see stems.py) through time map tm.
 
-    A stem goes through exactly the same path as the main render (same map, same Rubber Band
-    options, same gain), so the two stay sample-aligned and Voice + Beat add back up to Both.
-    Costs one more Rubber Band pass (~as long as the main render), so the web UI only asks for a
-    stem when it's needed: A's instrumental for a planned Vocal swap, or the Voice/Beat switch."""
+    A stem goes through exactly the same path as the main render (same map, same rate, same
+    Rubber Band options, same gain), so the two stay sample-aligned and Voice + Beat add back
+    up to the song. Costs one more Rubber Band pass, so the web UI only asks for a stem when
+    it's needed: A's instrumental for a planned Vocal swap, or the Voice/Beat switch."""
     out = song_dir(song.id) / f"render-{_hash(tm)}{'-' + stem if stem else ''}.wav"
-    if out.exists():
+    with _render_lock(out):
+        if out.exists():
+            return out
+        y, sr = _trimmed(audio_path(song.id), tm)
+        o_start = tm.points[0][0]
+        length = len(y)
+        # Measured on the song's own (trimmed) audio, before stretching: stretching doesn't change
+        # loudness, and every render of a song then gets the same gain. A stem gets the song's gain too
+        # (its own loudness would boost a quiet vocal stem and break Voice + Beat == Both).
+        gain = _loudness_gain(y, sr)
+        if stem:
+            # The stem files are always 48 kHz (Opus), the song may be a legacy 44.1 kHz FLAC. A
+            # stem rendered at a different rate than the main render would be a different length
+            # and drift against it (the Voice/Beat crossfade combs, and an instrumental used for a
+            # Vocal swap ends early). Normalise the stem to the main render's rate first.
+            y, sr = _trimmed(stems.path(song.id, stem), tm, sr)
+            # Opus stores its own sample count, which can be a few samples off the song's. The
+            # stems must be exactly as long as the main render, or the buffers drift in the
+            # browser and the last sample of a mode switch doesn't line up. Pad/trim to match.
+            if len(y) != length:
+                pad = [(0, max(0, length - len(y)))] + [(0, 0)] * (y.ndim - 1)
+                y = np.pad(y, pad)[:length]
+        if not _is_identity(tm):
+            # Sample-index pairs relative to the trimmed start; the final (n_src, n_dst)
+            # pair is required or rubberband stops mapping early.
+            pairs = [(int(round((o - o_start) * sr)), int(round(r * sr))) for o, r in tm.points]
+            pairs[-1] = (len(y), pairs[-1][1])
+            # Owner wants high sound quality. centre-focus keeps the stereo image (and mono
+            # compatibility) intact. NOT the R3 '--fine' engine: in rubberband 4.0 it ignores
+            # the --timemap keyframes (stretches evenly instead of blend-then-ease), which would
+            # break beat alignment; the onset test in test_render catches that.
+            # A copy: pyrubberband adds --time/--timemap into the dict it is given.
+            y = pyrubberband.timemap_stretch(y, sr, pairs, rbargs=dict(RB_ARGS))
+        # Atomic write: the player may be reading/serving while the worker renders.
+        # Unique temp name: /api/deck and /api/transition can render the same map at once,
+        # and a shared "<name>.tmp" would let them clobber each other (last os.replace wins, whole).
+        fd, tmp = tempfile.mkstemp(dir=out.parent, prefix=out.name + ".", suffix=".tmp")
+        os.close(fd)
+        try:
+            sf.write(tmp, y * gain, sr, format="WAV", subtype="PCM_16")
+            os.replace(tmp, out)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
         return out
-    y, sr = _trimmed(audio_path(song.id), tm)
-    o_start = tm.points[0][0]
-    # Measured on the song's own (trimmed) audio, before stretching: stretching doesn't change
-    # loudness, and every render of a song then gets the same gain. A stem gets the song's gain too
-    # (its own loudness would boost a quiet vocal stem and break Voice + Beat == Both).
-    gain = _loudness_gain(y, sr)
-    if stem:
-        y, sr = _trimmed(stems.path(song.id, stem), tm)
-    if not _is_identity(tm):
-        # Sample-index pairs relative to the trimmed start; the final (n_src, n_dst)
-        # pair is required or rubberband stops mapping early.
-        pairs = [(int(round((o - o_start) * sr)), int(round(r * sr))) for o, r in tm.points]
-        pairs[-1] = (len(y), pairs[-1][1])
-        # Owner wants high sound quality. centre-focus keeps the stereo image (and mono
-        # compatibility) intact. NOT the R3 '--fine' engine: in rubberband 4.0 it ignores
-        # the --timemap keyframes (stretches evenly instead of blend-then-ease), which would
-        # break beat alignment; the onset test in test_render catches that.
-        # A copy: pyrubberband adds --time/--timemap into the dict it is given.
-        y = pyrubberband.timemap_stretch(y, sr, pairs, rbargs=dict(RB_ARGS))
-    # Atomic write: the player may be reading/serving while the worker renders.
-    # Unique temp name: /api/deck and /api/transition can render the same map at once,
-    # and a shared "<name>.tmp" would let them clobber each other (last os.replace wins, whole).
-    fd, tmp = tempfile.mkstemp(dir=out.parent, prefix=out.name + ".", suffix=".tmp")
-    os.close(fd)
-    try:
-        sf.write(tmp, y * gain, sr, format="WAV", subtype="PCM_16")
-        os.replace(tmp, out)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
-    return out

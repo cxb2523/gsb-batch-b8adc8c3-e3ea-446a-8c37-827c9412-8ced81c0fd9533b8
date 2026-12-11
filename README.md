@@ -235,8 +235,11 @@ top. Sections are locked during a mix, like the effect picker and Mix now.
 The song ON AIR and the next 3 in Up next are split in the background into a **vocal** and an
 **instrumental** stem (htdemucs, on the Mac's GPU: about 17 s per 4-minute song, after the next
 songs' analysis, never ahead of it). They sit next to the song's audio as `vocals.opus` and
-`instrumental.opus` (~3 MB each); only the 40 most recently split songs keep them. A small icon on Up
-next rows says when a song's stems are ready, being prepared, or failed (the song then plays normally).
+`instrumental.opus` (~3 MB each); only the 40 most recently *used* songs keep them (a song played
+long after it was split stays; disk is bounded, and a song playing or about to play is never
+dropped to make room). A small icon on Up next rows says when a song's stems are ready, being
+prepared, or failed (the song then plays normally, never retried in a loop; re-add or restart
+retries).
 
 - **Both | Voice | Beat** under the ON AIR deck's title plays the whole song, just its vocals
   (acapella) or just its instrumental, crossfading in 20 ms. The first Voice or Beat on a song takes a

@@ -556,6 +556,9 @@ class Engine:
             # one evening). Outside the lock: plain file deletes. A replay re-renders on demand.
             for r in library.song_dir(prev).glob("render-*.wav"):
                 r.unlink(missing_ok=True)
+        # This song is now the one on air: its stems are in use, so the LRU prune keeps them even
+        # if they were split long ago and the song sat unplayed for a while (stems.touch).
+        stems.touch(sid)
         with LOCK:
             self._recompute()
             self._changed()
@@ -1603,7 +1606,13 @@ class Engine:
             tm = self.maps.get(sid) or time_map_for(s, None)
         if not stems.has(sid):
             raise EngineError(409, "No stems for this song yet")
-        path = render(s, tm, stem=name)  # one Rubber Band pass; never under the lock
+        try:
+            path = render(s, tm, stem=name)  # one Rubber Band pass; never under the lock
+        except (FileNotFoundError, OSError):
+            # The prune can drop this song's stems between the check above and the render
+            # (the owner switched to a song that evicted it). Degrade to the same "no stems"
+            # state the UI already shows, never a 500 or a silent stem.
+            raise EngineError(409, "No stems for this song yet")
         return {"id": sid, "stem": name, "url": f"/audio/{sid}/{path.name}"}
 
     def transition(self, from_id: str, after: float | None, kind: str | None = None,

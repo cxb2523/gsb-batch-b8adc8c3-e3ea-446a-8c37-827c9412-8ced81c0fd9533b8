@@ -172,3 +172,130 @@ def test_stem_renders_follow_the_same_time_map(tmp_library):
     best = max(lags, key=lambda k: float(np.dot(a[200:-200], np.roll(b, k)[200:-200])))
     assert abs(best) <= 3
     assert render(s, tm, stem="vocals") == voc  # cached like the main render
+
+
+# --- Environment-independent render checks ------------------------------------------------
+# The real path calls the `rubberband` CLI (pyrubberband). These tests stub it with a numpy
+# linear time-map stretch so the alignment / caching / dedup logic runs anywhere (CI has no
+# rubberband binary). The CLI itself is covered by the slow onset test above on a Mac.
+
+def _linear_stretch(y, sr, time_map, rbargs=None):
+    """Stand-in for pyrubberband.timemap_stretch: sample the source at the rendered frame
+    positions the map asks for (linear interpolation). Enough to check lengths and alignment."""
+    src = np.asarray(time_map, dtype=float)[:, 0]
+    dst = np.asarray(time_map, dtype=float)[:, 1]
+    n_out = int(round(dst[-1]))
+    pos = np.interp(np.arange(n_out), dst, src)
+    i0 = np.clip(np.floor(pos).astype(int), 0, len(y) - 1)
+    i1 = np.clip(i0 + 1, 0, len(y) - 1)
+    frac = (pos - i0).reshape((-1,) + (1,) * (y.ndim - 1))
+    y0, y1 = y[i0], y[i1]
+    return (y0 * (1 - frac) + y1 * frac).astype(y.dtype)
+
+
+@pytest.fixture
+def fake_rb(monkeypatch):
+    monkeypatch.setattr("pyrubberband.timemap_stretch", _linear_stretch)
+    return _linear_stretch
+
+
+def test_stem_render_is_exactly_as_long_as_the_main_render(tmp_library, fake_rb, monkeypatch):
+    """The stems must be padded/trimmed to the main render's sample count, even when the
+    stem file (Opus) has a slightly different length: Voice + Beat only line up if the
+    buffers are the same length."""
+    from autodeck import stems
+
+    s = make_song(ps=0.0, pe=60.0)
+    _put_audio(tmp_library, s, sr=48000, secs=62, clicks=False)
+    y, sr = sf.read(song_dir(s.id) / "audio.flac", dtype="float32")
+    sf.write(stems.path(s.id, "vocals"), 0.5 * y, sr, format="OGG", subtype="OPUS")
+    # A stem a few samples short of the song (as Opus framing can leave it).
+    pad = np.zeros((7, y.shape[1]), dtype="float32")
+    sf.write(stems.path(s.id, "instrumental"), np.vstack([0.5 * y, pad]), sr, format="OGG", subtype="OPUS")
+    tm = time_map_for(s, tr(s, ratio=1.04, length=10.0, in_at=0.0, out_at=60.0))
+    main = sf.info(render(s, tm))
+    for name in stems.NAMES:
+        st = sf.info(render(s, tm, stem=name))
+        assert st.frames == main.frames and st.samplerate == main.samplerate, name
+
+
+def test_same_map_modes_share_one_stretch_and_are_cached(tmp_library, fake_rb, monkeypatch):
+    """Requirement: re-requesting the three forms of one song under one time map must never
+    re-run the time stretch. Once the main render exists, Both/Voice/Beat come from the same
+    cached files; a second request of an existing one is a stat/touch, not a stretch."""
+    from autodeck import stems
+    calls = []
+    real = fake_rb
+
+    def counting(y, sr, pairs, rbargs=None):
+        calls.append(sr)
+        return real(y, sr, pairs, rbargs)
+
+    monkeypatch.setattr("pyrubberband.timemap_stretch", counting)
+    s = make_song(ps=0.0, pe=60.0)
+    _put_audio(tmp_library, s, sr=48000, secs=62, clicks=False)
+    y, sr = sf.read(song_dir(s.id) / "audio.flac", dtype="float32")
+    for name in stems.NAMES:
+        sf.write(stems.path(s.id, name), 0.5 * y, sr, format="OGG", subtype="OPUS")
+    tm = time_map_for(s, tr(s, ratio=1.05, length=10.0, in_at=0.0, out_at=60.0))
+    paths = {render(s, tm)} | {render(s, tm, stem=n) for n in stems.NAMES}
+    after_first = len(calls)
+    assert after_first == 3  # one pass per distinct output (main, vocals, instrumental)
+    # Reset/repeat the exact same three forms: cached, so no further stretch.
+    assert {render(s, tm), *(render(s, tm, stem=n) for n in stems.NAMES)} == paths
+    assert len(calls) == after_first
+
+
+def test_concurrent_same_render_stretches_once(tmp_library, fake_rb, monkeypatch):
+    """The deck fetch and the exit plan can ask for the same map at the same second. The
+    per-file lock makes the second wait and take the cached file: one stretch, not two."""
+    import threading
+
+    calls = []
+    real = fake_rb
+
+    def slow_counting(y, sr, pairs, rbargs=None):
+        calls.append(1)
+        return real(y, sr, pairs, rbargs)
+
+    monkeypatch.setattr("pyrubberband.timemap_stretch", slow_counting)
+    s = make_song(ps=0.0, pe=40.0)
+    _put_audio(tmp_library, s, sr=48000, secs=42, clicks=False)
+    tm = time_map_for(s, tr(s, ratio=1.05, length=8.0, in_at=0.0, out_at=40.0))
+    out = []
+    barrier = threading.Barrier(2)
+
+    def go():
+        barrier.wait()
+        out.append(render(s, tm))
+
+    ts = [threading.Thread(target=go) for _ in range(2)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert len(calls) == 1 and len(set(out)) == 1
+
+
+def test_mono_short_gridless_song_switches_without_crashing(tmp_library, fake_rb, monkeypatch):
+    """Edge case: a mono, few-second, no-reliable-grid song still renders all three forms the
+    same length. The switch must stay usable (no crash), even if the mix it came in on has no
+    beat map. (Seeded stems stand in for htdemucs, which tests never run.)"""
+    from autodeck import stems
+
+    bar = 240 / 100.0
+    db = [i * bar for i in range(6)]
+    an = Analysis(1, 100.0, db, db, False, None, None, [0.5] * 6, [], 0.0, 5.0, None, None)
+    s = Song("mono0000001", "short", "c", 7, "ready", analysis=an)
+    d = song_dir(s.id)
+    d.mkdir(parents=True, exist_ok=True)
+    t = np.arange(int(5.0 * 48000)) / 48000
+    mono = (0.2 * np.sin(2 * np.pi * 220 * t)).astype("float32")
+    sf.write(d / "audio.flac", mono, 48000)  # mono, 5 s, ~one second of music
+    for name in stems.NAMES:
+        sf.write(stems.path(s.id, name), 0.5 * mono, 48000, format="OGG", subtype="OPUS")
+    tm = time_map_for(s, None)  # identity: no beat map
+    frames = {sf.info(render(s, tm)).frames}
+    for name in stems.NAMES:
+        frames.add(sf.info(render(s, tm, stem=name)).frames)
+    assert len(frames) == 1 and frames.pop() > 0

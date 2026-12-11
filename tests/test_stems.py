@@ -106,3 +106,35 @@ def test_engine_wants_stems_only_for_on_air_and_the_next_few(tmp_library, monkey
     assert want == [pool[0].id] + [s.id for s in pool[1:1 + config.STEMS_AHEAD]]
     st = eng.state()["stems"]
     assert set(st) == set(want) and set(st.values()) == {"preparing"}
+
+
+def test_touch_makes_a_recently_used_old_split_survive_prune(tmp_library, monkeypatch):
+    """LRU is by *use*, not by when it was split: a song played now must outlive a newly made
+    stem it is competing with, even though its stems.json is older."""
+    _fake_split(monkeypatch)
+    ids = [f"song{i:07d}" for i in range(4)]
+    for k, sid in enumerate(ids):
+        _audio(sid, 1.0)
+        stems.separate(sid)
+        os.utime(library.song_dir(sid) / "stems.json", (1000 + k, 1000 + k))  # song0 oldest
+    stems.touch(ids[0])  # someone just played song0: it becomes the most recently used
+    gone = stems.prune(keep=set(), max_songs=2)
+    assert gone == 2
+    # song0 was used last, so it and the newest (song3) stay; song1/2 (least recently used) go.
+    assert [stems.has(s) for s in ids] == [True, False, False, True]
+
+
+def test_prune_never_evicts_the_playing_or_upcoming_songs(tmp_library, monkeypatch):
+    """A queue of wanted songs keeps its stems even when that is at/over the cap; the cap only
+    treats the rest as evictable. Nothing playing or about to play is ever dropped."""
+    _fake_split(monkeypatch)
+    ids = [f"song{i:07d}" for i in range(6)]
+    for k, sid in enumerate(ids):
+        _audio(sid, 1.0)
+        stems.separate(sid)
+        os.utime(library.song_dir(sid) / "stems.json", (1000 + k, 1000 + k))
+    keep = set(ids[:4])  # ON AIR + the next few, all older than ids[4], ids[5]
+    gone = stems.prune(keep=keep, max_songs=3)
+    assert all(stems.has(s) for s in keep)  # wanted ones all survive, above the cap
+    assert not stems.has(ids[4]) and not stems.has(ids[5])  # the unused newer ones are evicted
+    assert gone == 2
