@@ -34,6 +34,12 @@ let fruitSlowDown = false;
 // 点击右上方图标更换水果：false 改为 true 即可
 let clickChangeFruit = true;
 
+// 换果道具：每局限用次数（<= 0 表示不限制次数）
+let changeFruitLimit = 3;
+
+// 换果道具：冷却时间（秒），冷却内重复点击无效
+let changeFruitCooldown = 2;
+
 // 广告链接：false 或为空字符串表示不会跳转到广告
 let adLink = 'https://636f-codenav-8grj8px727565176-1256524210.tcb.qcloud.la/yupi_wechat.png';
 
