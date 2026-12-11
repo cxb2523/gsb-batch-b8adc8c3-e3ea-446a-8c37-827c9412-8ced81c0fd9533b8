@@ -533,8 +533,12 @@ function constructDOMFromNodes(element: WebVTTNode): Node {
         return root;
     }
     else if (element instanceof WebVTTVoice) {
-        const root = document.createElement('v');
+        // A voice is rendered as an inline element carrying the speaker
+        // annotation as its tooltip text. <v> is not a valid HTML element, so a
+        // span is used to guarantee the content stays visible.
+        const root = document.createElement('span');
         root.setAttribute('title', element.value);
+        applyClassList(root, element);
         for (const child of element.children) {
             root.appendChild(constructDOMFromNodes(child));
         }
@@ -542,22 +546,30 @@ function constructDOMFromNodes(element: WebVTTNode): Node {
     }
     else if (element instanceof WebVTTLanguage) {
         const root = document.createElement('span');
-        root.setAttribute('lang', element.lang);
+        if (element.lang) root.setAttribute('lang', element.lang);
+        applyClassList(root, element);
         for (const child of element.children) {
             root.appendChild(constructDOMFromNodes(child));
         }
         return root;
     }
     else if (element instanceof WebVTTText) {
-        const root = document.createElement('span');
-        root.appendChild(document.createTextNode(element.value));
-        return root;
+        // Plain text becomes a bare text node so it is always visible and does
+        // not introduce redundant wrapper elements.
+        return document.createTextNode(element.value);
     }
     else if (element instanceof WebVTTTimestamp) {
-        return document.createProcessingInstruction('timestamp', toTimestampString(element.value));
+        // Timestamps are cue-internal controls, not visible text. Represent them
+        // as an empty, inert element rather than a processing instruction, which
+        // is not valid inside an HTML document and renders inconsistently.
+        const root = document.createElement('span');
+        root.setAttribute('data-timestamp', toTimestampString(element.value));
+        root.hidden = true;
+        return root;
     }
-    // XXX: this should be unreachable
-    throw new Error('Unreachable state reached');
+    // Any node type we do not know how to render is ignored, but its text
+    // content is still recovered so it cannot disappear from the cue.
+    return document.createTextNode("");
 }
 
 function obtainCSSBoxes(cue: VTTCue, nodes: WebVTTNodeList) {

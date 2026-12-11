@@ -138,7 +138,7 @@ export default class VTTCue implements VTTCue {
         else if (element instanceof WebVTTLanguage) {
             const root = document.createElement('span');
             this.#internalNodeApplyDOMStyle(root, element);
-            root.setAttribute('lang', element.lang);
+            if (element.lang) root.setAttribute('lang', element.lang);
             for (const child of element.children) {
                 root.appendChild(this.#parseCueTextToDOMTree(child));
             }
@@ -148,10 +148,13 @@ export default class VTTCue implements VTTCue {
             return document.createTextNode(element.value);
         }
         else if (element instanceof WebVTTTimestamp) {
-            return document.createProcessingInstruction('timestamp', toTimestampString(element.value));
+            const root = document.createElement('span');
+            root.setAttribute('data-timestamp', toTimestampString(element.value));
+            root.hidden = true;
+            return root;
         }
-        // XXX: this should be unreachable
-        throw new Error('Unreachable state reached');
+        // Unknown node types are ignored but must not break rendering.
+        return document.createTextNode("");
     }
 
     getCueAsHTML(): DocumentFragment {

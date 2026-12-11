@@ -16,7 +16,7 @@ export class WebVTTInternalNode extends WebVTTNode {
     constructor(classNames: string[], lang?: string) {
         super();
         // 2. Set the new object’s list of applicable classes to the list of classes in the token, excluding any classes that are the empty string.
-        this.#classNames = [...new Set(classNames)];
+        this.#classNames = [...new Set(classNames.filter(name => name !== ""))];
         // 3. Set the new object’s applicable language to the top entry on the language stack, if the stack is not empty.
         this.#lang = lang ?? "";
     }
@@ -209,6 +209,10 @@ export default function WebVTTParseCueText(input: string, language?: string) {
                     {
                         // Attach a WebVTT Voice Object, and set its value to the token’s annotation string, or the empty string if there is no annotation string.
                         const node = new WebVTTVoice(token.classList, languageStack[languageStack.length - 1], token.annotation ?? "");
+                        // 4. Append the newly created node object to current.
+                        node.attachTo(current);
+                        // 5. Let current be the newly created node object.
+                        current = node;
                     }
                     break;
                     case 'lang':
@@ -232,47 +236,46 @@ export default function WebVTTParseCueText(input: string, language?: string) {
             break; // end if token is a start tag
             case 'end_tag':
             {
-                // If any of the following conditions is true, then let current be the parent node of current.
-                // TODO: this might be optimized (its a massive if-else ladder)
-                // - The tag name of the end tag token token is "c" and current is a WebVTT Class Object.
-                if (token.tagName === 'c' && current instanceof WebVTTClass) {
-                    current = current.parent || result; // XXX: this is non standard, but it's the only way to make it work, if there is no parent, set it to the root (result)
+                // The tag names that map to a dedicated WebVTT Internal Node Object.
+                // Unknown end tags are ignored entirely and never move current.
+                const tagNodeTypes: Record<string, new (...args: any[]) => WebVTTInternalNode> = {
+                    c: WebVTTClass,
+                    i: WebVTTItalic,
+                    b: WebVTTBold,
+                    u: WebVTTUnderline,
+                    ruby: WebVTTRuby,
+                    rt: WebVTTRubyText,
+                    v: WebVTTVoice,
+                    lang: WebVTTLanguage,
+                };
+                const nodeType = tagNodeTypes[token.tagName];
+                if (nodeType) {
+                    // Close one open node, popping its language stack entry if it was
+                    // a language object. Returns the node that was closed.
+                    const closeCurrent = () => {
+                        const node = current;
+                        if (node instanceof WebVTTLanguage && languageStack.length > 0) {
+                            languageStack.pop();
+                        }
+                        current = current.parent ?? result;
+                        return node;
+                    };
+                    // A "</ruby>" while the current node is an <rt> closes the ruby text
+                    // together with its enclosing ruby in a single step (two levels up).
+                    if (token.tagName === 'ruby' && current instanceof WebVTTRubyText) {
+                        closeCurrent(); // close the <rt>
+                        if (current !== result) closeCurrent(); // close the <ruby>
+                        break;
+                    }
+                    // Walk up the open-node stack. This is robust against misordered and
+                    // missing end tags: an intervening node of a different type is closed
+                    // as well, instead of swallowing the remainder of the cue.
+                    while (current !== result) {
+                        const node = closeCurrent();
+                        if (node instanceof nodeType) break;
+                    }
                 }
-                // - The tag name of the end tag token token is "i" and current is a WebVTT Italic Object.
-                else if (token.tagName === 'i' && current instanceof WebVTTItalic) {
-                    current = current.parent || result;
-                }
-                // - The tag name of the end tag token token is "b" and current is a WebVTT Bold Object.
-                else if (token.tagName === 'b' && current instanceof WebVTTBold) {
-                    current = current.parent || result;
-                }
-                // - The tag name of the end tag token token is "u" and current is a WebVTT Underline Object.
-                else if (token.tagName === 'u' && current instanceof WebVTTUnderline) {
-                    current = current.parent || result;
-                }
-                // - The tag name of the end tag token token is "ruby" and current is a WebVTT Ruby Object.
-                else if (token.tagName === 'ruby' && current instanceof WebVTTRuby) {
-                    current = current.parent || result;
-                }
-                // - The tag name of the end tag token token is "rt" and current is a WebVTT Ruby Text Object.
-                else if (token.tagName === 'rt' && current instanceof WebVTTRubyText) {
-                    current = current.parent || result;
-                }
-                // - The tag name of the end tag token token is "v" and current is a WebVTT Voice Object.
-                else if (token.tagName === 'v' && current instanceof WebVTTVoice) {
-                    current = current.parent || result;
-                }
-                // Otherwise, if the tag name of the end tag token token is "lang" and current is a WebVTT Language Object, then let current be the parent node of current, and pop the top value from the language stack.
-                else if (token.tagName === 'lang' && current instanceof WebVTTLanguage) {
-                    current = current.parent || result;
-                    languageStack.pop();
-                }
-                // Otherwise, if the tag name of the end tag token token is "ruby" and current is a WebVTT Ruby Text Object, then let current be the parent node of the parent node of current.
-                else if (token.tagName === 'ruby' && current instanceof WebVTTRubyText) {
-                    current = current.parent?.parent || result;
-                }
-                // Otherwise, ignore the token.
-                // XXX: do nothing, the next token will be processed
+                // Otherwise, the end tag is unknown: ignore the token and keep parsing.
             }
             break; // end if token is an end tag
             case 'timestamp':
@@ -426,6 +429,9 @@ function WebVTTCueTextTokenizer(input: string, position: number): { position: nu
                     {
                         // Set tokenizer state to the WebVTT start tag class state, and jump to the step labeled next.
                         tokenizerState = "webvtt_start_tag_class";
+                        // The class characters are collected in buffer; reset it so a
+                        // stale tag-name/annotation value cannot become an empty class.
+                        buffer = "";
                         position++;
                         continue;
                     }
@@ -513,6 +519,9 @@ function WebVTTCueTextTokenizer(input: string, position: number): { position: nu
                     {
                         // Set tokenizer state to the WebVTT start tag class state, and jump to the step labeled next.
                         tokenizerState = "webvtt_start_tag_class";
+                        // The class characters are collected in buffer; reset it so a
+                        // stale tag-name/annotation value cannot become an empty class.
+                        buffer = "";
                         position++;
                         continue;
                     }
