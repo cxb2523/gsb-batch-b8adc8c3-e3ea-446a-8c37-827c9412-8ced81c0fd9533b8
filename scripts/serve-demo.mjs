@@ -12,6 +12,7 @@ const types = {
   '.png': 'image/png',
   '.wav': 'audio/wav',
 };
+const port = Number(process.env.PORT ?? 4173);
 const server = createServer(async (request, response) => {
   try {
     if (!['GET', 'HEAD'].includes(request.method)) {
@@ -40,5 +41,5 @@ const server = createServer(async (request, response) => {
     response.end('Not found');
   }
 });
-server.listen(4173, '127.0.0.1', () => console.log('Sonascope: http://127.0.0.1:4173'));
+server.listen(port, '127.0.0.1', () => console.log(`Sonascope: http://127.0.0.1:${port}`));
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => server.close());

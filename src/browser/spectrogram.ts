@@ -41,6 +41,10 @@ export function spectrogramPixels(
     if (frame.length !== bins) throw new RangeError('All frames must have the same number of bins');
     for (let i = 0; i < bins; i++) normalizeDb(frame[i]!, floor, ceiling);
   }
+  // Inline the normalizeDb clamp in the hot loop: the validation pass above
+  // already rejected non-finite values, and -Infinity (silence) maps to 0 via
+  // the same clamp. Hoisting the span avoids millions of function calls.
+  const span = ceiling - floor;
   for (let x = 0; x < width; x++) {
     const first = Math.floor((x / width) * frames.length),
       last = Math.ceil(((x + 1) / width) * frames.length);
@@ -48,9 +52,15 @@ export function spectrogramPixels(
       const low = Math.max(0, Math.floor(binAt((height - 1 - y) / height))),
         high = Math.min(bins, Math.ceil(binAt((height - y) / height)));
       let level = 0;
-      for (let t = first; t < last; t++)
-        for (let b = low; b < high; b++)
-          level = Math.max(level, normalizeDb(frames[t]![b]!, floor, ceiling));
+      for (let t = first; t < last; t++) {
+        const frame = frames[t]!;
+        for (let b = low; b < high; b++) {
+          let normalized = (frame[b]! - floor) / span;
+          if (normalized <= 0) normalized = 0;
+          else if (normalized >= 1) normalized = 1;
+          if (normalized > level) level = normalized;
+        }
+      }
       const color = Math.round(level * 255) * 4,
         offset = (y * width + x) * 4;
       out.set(colors.subarray(color, color + 4), offset);
