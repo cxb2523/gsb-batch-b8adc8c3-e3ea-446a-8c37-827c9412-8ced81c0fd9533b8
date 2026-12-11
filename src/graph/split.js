@@ -31,6 +31,10 @@ export default class RSplit extends RComponent {
     }
   }
 
+  componentWillUnmount() {
+    this.context.nodes.delete(this.props.identifier);
+  }
+
   render() {
     while (this.inputs.length) this.inputs.pop();
 

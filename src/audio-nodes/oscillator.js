@@ -23,7 +23,7 @@ export default class ROscillator extends RScheduledSource {
   }
 
   instantiateNode() {
-    if (!this.node || this.playbackScheduled === false) {
+    if (!this.node) {
       this.node = this.context.audio.createOscillator();
       this.node.addEventListener('ended', this.onEnded);
 
@@ -46,7 +46,7 @@ export default class ROscillator extends RScheduledSource {
   componentWillReceiveProps(nextProps) {
     super.componentWillReceiveProps(nextProps);
 
-    if (this.props.periodicWave !== nextProps.periodicWave) {
+    if (this.props.periodicWave !== nextProps.periodicWave && nextProps.periodicWave) {
       this.node.setPeriodicWave(nextProps.periodicWave);
     }
   }

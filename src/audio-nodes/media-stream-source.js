@@ -13,6 +13,11 @@ export default class RMediaStreamSource extends RAudioNode {
   }
 
   createNode() {
+    // silence and discard the previous node before creating a new one
+    if (this.node) {
+      try { this.node.disconnect(); } catch (e) { /* node not connected */ }
+    }
+
     this.node = this.context.audio.createMediaStreamSource(this.props.stream);
     this.context.nodes.set(this.props.identifier, this.node);
   }
@@ -29,6 +34,12 @@ export default class RMediaStreamSource extends RAudioNode {
   }
 
   componentWillReceiveProps(nextProps) {
-    if (nextProps.stream !== this.props.stream) this.createNode();
+    super.componentWillReceiveProps(nextProps);
+
+    if (nextProps.stream !== this.props.stream) {
+      this.createNode();
+      // the fresh node needs to be hooked up to the current destinations
+      this.connectToAllDestinations(nextProps.destination, this.node);
+    }
   }
 }

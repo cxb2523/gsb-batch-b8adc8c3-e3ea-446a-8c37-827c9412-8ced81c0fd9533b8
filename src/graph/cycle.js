@@ -28,6 +28,10 @@ export default class RCycle extends RComponent {
     }
   }
 
+  componentWillUnmount() {
+    this.context.nodes.delete(this.props.identifier);
+  }
+
   render() {
     while (this.inputs.length > 0) this.inputs.pop();
 

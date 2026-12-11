@@ -56,7 +56,11 @@ export default class RAudioNode extends RComponent {
    * @param      {AudioNode}  webAudioNode  The web audio node
    */
   connectToAllDestinations(destinationFunction, webAudioNode) {
-    webAudioNode.disconnect();
+    if (!webAudioNode) return;
+
+    try {
+      webAudioNode.disconnect();
+    } catch (e) { /* node had no connections to remove */ }
 
     if (destinationFunction && !this.props.disconnected) {
       let destinations = destinationFunction();
@@ -97,13 +101,22 @@ export default class RAudioNode extends RComponent {
   // we use DidUpdate to connect to new destinations,
   // because WillUpdate might get called before the new destinations are ready
   componentDidUpdate(prevProps, prevState) {
-    if (prevProps.destination !== this.props.destination) {
+    if (prevProps.destination !== this.props.destination ||
+        prevProps.disconnected !== this.props.disconnected ||
+        prevProps.connectToParam !== this.props.connectToParam ||
+        prevProps.connectFromChannel !== this.props.connectFromChannel ||
+        prevProps.connectToChannel !== this.props.connectToChannel) {
       this.connectToAllDestinations(this.props.destination, this.node);
     }
   }
 
   componentWillUnmount() {
-    this.node.disconnect();
+    if (this.node) {
+      try {
+        this.node.disconnect();
+      } catch (e) { /* node had no connections to remove */ }
+    }
+
     this.context.nodes.delete(this.props.identifier);
   }
 

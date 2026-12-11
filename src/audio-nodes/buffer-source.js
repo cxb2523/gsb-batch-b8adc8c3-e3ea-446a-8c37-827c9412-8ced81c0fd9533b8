@@ -30,11 +30,9 @@ export default class RBufferSource extends RScheduledSource {
     this.updateParams(this.props);
   }
 
-  // we need to make a new AudioBufferSourceNode after playback ends
+  // the base class recreates the (one-shot) node and reconnects it
   onEnded(e) {
     super.onEnded(e);
-    this.instantiateNode();
-    this.connectToAllDestinations(this.props.destination, this.node);
     if (this.props.onEnded) this.props.onEnded(e);
   }
 
