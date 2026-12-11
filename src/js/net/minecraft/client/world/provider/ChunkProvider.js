@@ -51,7 +51,32 @@ export default class ChunkProvider {
 
     unloadChunk(x, z) {
         let index = x + (z << 16);
+        let chunk = this.chunks.get(index);
+        if (typeof chunk === 'undefined') {
+            return;
+        }
+
+        // Release the meshes and GPU buffers of the chunk
+        chunk.dispose();
+
+        // Remove from three.js
+        if (chunk.group.parent !== null) {
+            chunk.group.parent.remove(chunk.group);
+        }
+
         this.chunks.delete(index);
+    }
+
+    /**
+     * Unload every chunk and release all of its render resources. Used when a
+     * world is unloaded so GPU buffers do not leak across worlds.
+     */
+    unloadAllChunks() {
+        // Snapshot first because unloading mutates the map during iteration
+        let chunks = Array.from(this.chunks.values());
+        for (let chunk of chunks) {
+            this.unloadChunk(chunk.x, chunk.z);
+        }
     }
 
     getChunks() {

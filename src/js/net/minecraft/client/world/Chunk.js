@@ -360,6 +360,29 @@ export default class Chunk {
 
     unload() {
         this.loaded = false;
+        this.group.visible = false;
+    }
+
+    /**
+     * Mark every section as modified so it gets rebuilt before being shown
+     * again. Called when a chunk leaves the render distance or when render
+     * settings that affect the mesh (render distance, AO) change, so a chunk
+     * can never come back with an expired mesh or stale lighting.
+     */
+    invalidate() {
+        this.setModifiedAllSections();
+    }
+
+    /**
+     * Release all render resources of this chunk. Its sections are rebuilt
+     * from scratch if the chunk is loaded again later.
+     */
+    dispose() {
+        for (let y = 0; y < Chunk.SECTION_AMOUNT; y++) {
+            this.sections[y].dispose();
+        }
+        this.group.visible = false;
+        this.loaded = false;
     }
 
     setModifiedAllSections() {

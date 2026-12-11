@@ -12,10 +12,37 @@ export default class WorldRenderer {
 
     static THIRD_PERSON_DISTANCE = 4;
 
+    // Maximum amount of chunk section rebuilds performed in a single frame.
+    // Bounding the per-frame work keeps the frame time stable even when a
+    // large number of sections are queued at once (view distance change,
+    // teleport, day/night transition, ...).
+    static MAX_REBUILDS_PER_FRAME = 2;
+
+    // One-time rebuild budget for a forced flush after a block place/break,
+    // so the edited terrain and its neighbors update immediately.
+    static FLUSH_REBUILD_BUDGET = 8;
+
+    // Maximum amount of chunk sections that may wait for a rebuild. Modified
+    // sections beyond this cap replace the farthest queued section instead of
+    // growing the queue endlessly while the player keeps moving.
+    static MAX_UPDATE_QUEUE_SIZE = 256;
+
+    // New chunks generated per frame around the camera. Loading is spread over
+    // frames so entering new terrain never causes a single-frame stall.
+    static MAX_CHUNK_LOADS_PER_FRAME = 2;
+
+    // Chunks farther than render distance plus this margin are unloaded. The
+    // margin prevents chunks from being unloaded and regenerated again when
+    // the player moves back and forth along the render distance border.
+    static CHUNK_UNLOAD_MARGIN = 2;
+
     constructor(minecraft, window) {
         this.minecraft = minecraft;
         this.window = window;
-        this.chunkSectionUpdateQueue = [];
+        // Sections waiting for a rebuild. A Set guarantees that the same
+        // section can never be queued twice no matter how often it is
+        // requested while it is still pending.
+        this.chunkSectionUpdateQueue = new Set();
 
         this.tessellator = new Tessellator();
 
@@ -48,6 +75,14 @@ export default class WorldRenderer {
         this.fogBrightness = 0;
 
         this.flushRebuild = false;
+
+        // Chunk the camera was in during the last frame, used to detect
+        // movement between chunks and to avoid resorting every frame.
+        this.lastCameraChunkX = null;
+        this.lastCameraChunkZ = null;
+
+        // Last applied render distance, used to detect view distance changes.
+        this.lastRenderDistance = -1;
 
         this.lastHitResult = null;
 
@@ -154,16 +189,9 @@ export default class WorldRenderer {
     }
 
     onTick() {
-        // Rebuild 2 chunk sections each tick
-        for (let i = 0; i < 2; i++) {
-            if (this.chunkSectionUpdateQueue.length !== 0) {
-                let chunkSection = this.chunkSectionUpdateQueue.shift();
-                if (chunkSection != null) {
-                    // Rebuild chunk
-                    chunkSection.rebuild(this);
-                }
-            }
-        }
+        // Chunk section rebuilds are processed with a per-frame budget inside
+        // renderChunks() instead of here, so the update rhythm stays in sync
+        // with visibility and view distance changes.
 
         this.prevFogBrightness = this.fogBrightness;
         this.prevEquippedProgress = this.equippedProgress;
@@ -555,83 +583,210 @@ export default class WorldRenderer {
 
     renderChunks(cameraChunkX, cameraChunkZ) {
         let world = this.minecraft.world;
+        let provider = world.getChunkProvider();
         let renderDistance = this.minecraft.settings.viewDistance;
 
-        // Update chunks
-        for (let [index, chunk] of world.getChunkProvider().getChunks()) {
+        // Detect a render distance change. Chunks outside of the new distance
+        // are fully unloaded below, and chunks that come back after the
+        // distance is increased again are regenerated from scratch, so no
+        // expired mesh or baked lighting can ever reappear.
+        let renderDistanceChanged = renderDistance !== this.lastRenderDistance;
+        this.lastRenderDistance = renderDistance;
+
+        let cameraChunkChanged = this.lastCameraChunkX !== cameraChunkX || this.lastCameraChunkZ !== cameraChunkZ;
+        this.lastCameraChunkX = cameraChunkX;
+        this.lastCameraChunkZ = cameraChunkZ;
+
+        // Make sure the terrain around the camera exists. Missing chunks are
+        // loaded ring by ring from near to far with a per-frame budget, so the
+        // visible terrain fills in gradually without a single-frame stall.
+        // In multiplayer chunks are provided by the server instead.
+        if (this.minecraft.isSingleplayer()) {
+            this.loadMissingChunks(world, provider, cameraChunkX, cameraChunkZ, renderDistance);
+        }
+
+        // Unload distance for chunks. The margin keeps chunks that just left
+        // the render distance alive a little longer so walking back and forth
+        // across the border does not constantly unload and regenerate them.
+        let unloadDistance = renderDistance + WorldRenderer.CHUNK_UNLOAD_MARGIN;
+        let chunksToUnload = [];
+
+        // Update visibility of all chunks and enqueue modified sections
+        for (let [index, chunk] of provider.getChunks()) {
             let distanceX = Math.abs(cameraChunkX - chunk.x);
             let distanceZ = Math.abs(cameraChunkZ - chunk.z);
 
-            // Is in render distance check
-            if (distanceX < renderDistance && distanceZ < renderDistance) {
-                // Make chunk visible
-                chunk.group.visible = true;
-                chunk.loaded = true;
+            // Out of range: fully unload the chunk and release its meshes
+            if (distanceX >= unloadDistance || distanceZ >= unloadDistance) {
+                chunksToUnload.push(chunk);
+                continue;
+            }
 
-                // For all chunk sections
-                for (let y in chunk.sections) {
-                    let chunkSection = chunk.sections[y];
+            // Make chunk visible
+            chunk.group.visible = true;
+            chunk.loaded = true;
 
-                    // Is in camera view check
-                    if (this.frustum.intersectsBox(chunkSection.boundingBox) && !chunkSection.isEmpty()) {
-                        // Make section visible
-                        chunkSection.group.visible = true;
-
-                        // Render chunk section
-                        chunkSection.render();
-
-                        // Queue for rebuild
-                        if (chunkSection.isModified && !this.chunkSectionUpdateQueue.includes(chunkSection)) {
-                            this.chunkSectionUpdateQueue.push(chunkSection);
-                        }
-                    } else {
-                        // Hide section
-                        chunkSection.group.visible = false;
-                    }
+            // For all chunk sections
+            for (let chunkSection of chunk.sections) {
+                // Is in camera view check
+                if (this.frustum.intersectsBox(chunkSection.boundingBox) && !chunkSection.isEmpty()) {
+                    // Make section visible
+                    chunkSection.group.visible = true;
+                } else {
+                    // Hide section
+                    chunkSection.group.visible = false;
                 }
-            } else {
-                // Hide chunk
-                chunk.group.visible = false;
 
-                // Unload chunk
-                if (chunk.loaded) {
-                    chunk.unload();
-
-                    // TODO Implement chunk unloading
-                    //let index = chunk.x + (chunk.z << 16);
-                    //world.getChunkProvider().getChunks().delete(index);
-                    //world.group.remove(chunk.group);
+                // Queue every modified, non-empty section for a rebuild,
+                // including sections that are currently frustum-culled. This
+                // way lighting and block changes are refreshed together with
+                // the terrain and a section can never show an expired mesh
+                // when it enters the view again.
+                if (chunkSection.isModified && !chunkSection.isEmpty()) {
+                    this.enqueueChunkSectionUpdate(chunkSection, cameraChunkX, cameraChunkZ);
                 }
             }
         }
 
-        // Sort update queue, chunk sections that are closer to the camera get a higher priority
-        this.chunkSectionUpdateQueue.sort((section1, section2) => {
-            let distance1 = Math.floor(Math.pow(section1.x - cameraChunkX, 2) + Math.pow(section1.z - cameraChunkZ, 2));
-            let distance2 = Math.floor(Math.pow(section2.x - cameraChunkX, 2) + Math.pow(section2.z - cameraChunkZ, 2));
-            return distance1 - distance2;
-        });
+        // Fully unload chunks that left the render distance and drop their
+        // pending rebuilds so no work is wasted on discarded geometry
+        for (let chunk of chunksToUnload) {
+            for (let chunkSection of chunk.sections) {
+                this.chunkSectionUpdateQueue.delete(chunkSection);
+            }
+            provider.unloadChunk(chunk.x, chunk.z);
+        }
 
-        // Update render order of chunks
-        world.group.children.sort((a, b) => {
-            let distance1 = Math.floor(Math.pow(a.chunkX - cameraChunkX, 2) + Math.pow(a.chunkZ - cameraChunkZ, 2));
-            let distance2 = Math.floor(Math.pow(b.chunkX - cameraChunkX, 2) + Math.pow(b.chunkZ - cameraChunkZ, 2));
-            return distance2 - distance1;
-        });
+        // Process the rebuild queue with a per-frame budget. The queue is
+        // sorted by distance so visible terrain is always completed from near
+        // to far.
+        this.processChunkSectionUpdates(cameraChunkX, cameraChunkZ);
 
-        // Flush by rebuilding 8 chunk sections
-        if (this.flushRebuild) {
-            this.flushRebuild = false;
+        // Update render order of chunks only when the camera moved to another
+        // chunk or the render distance changed. Sorting every frame would make
+        // the per-frame cost grow with the amount of loaded chunks. The world
+        // group also contains entity groups, which are filtered out because
+        // they have no chunk coordinates and must keep their own order.
+        if (cameraChunkChanged || renderDistanceChanged) {
+            let chunkGroups = world.group.children.filter(child => typeof child.chunkX === 'number');
+            chunkGroups.sort((a, b) => {
+                let distance1 = Math.floor(Math.pow(a.chunkX - cameraChunkX, 2) + Math.pow(a.chunkZ - cameraChunkZ, 2));
+                let distance2 = Math.floor(Math.pow(b.chunkX - cameraChunkX, 2) + Math.pow(b.chunkZ - cameraChunkZ, 2));
+                return distance2 - distance1;
+            });
+        }
+    }
 
-            for (let i = 0; i < 8; i++) {
-                if (this.chunkSectionUpdateQueue.length !== 0) {
-                    let chunkSection = this.chunkSectionUpdateQueue.shift();
-                    if (chunkSection != null) {
-                        // Rebuild chunk
-                        chunkSection.rebuild(this);
+    /**
+     * Load chunks that are within the render distance but do not exist yet.
+     * Positions are visited in expanding rings (Chebyshev distance) so the
+     * terrain closest to the camera is always generated first. The amount of
+     * chunks generated per frame is bounded to avoid frame hitches.
+     */
+    loadMissingChunks(world, provider, cameraChunkX, cameraChunkZ, renderDistance) {
+        let loadsRemaining = WorldRenderer.MAX_CHUNK_LOADS_PER_FRAME;
+
+        for (let ring = 0; ring < renderDistance && loadsRemaining > 0; ring++) {
+            for (let offsetX = -ring; offsetX <= ring && loadsRemaining > 0; offsetX++) {
+                for (let offsetZ = -ring; offsetZ <= ring && loadsRemaining > 0; offsetZ++) {
+                    // Only visit the border of the current ring, inner rings
+                    // were already handled in earlier iterations/frames
+                    if (Math.max(Math.abs(offsetX), Math.abs(offsetZ)) !== ring) {
+                        continue;
+                    }
+
+                    let chunkX = cameraChunkX + offsetX;
+                    let chunkZ = cameraChunkZ + offsetZ;
+
+                    if (!provider.chunkExists(chunkX, chunkZ)) {
+                        // Generates the chunk and its initial (modified)
+                        // sections; they are picked up by the rebuild queue on
+                        // the next pass
+                        world.getChunkAt(chunkX, chunkZ);
+                        loadsRemaining--;
                     }
                 }
             }
+        }
+    }
+
+    /**
+     * Add a chunk section to the rebuild queue. The underlying Set makes
+     * duplicate requests for the same section impossible. When the queue is
+     * full, the farthest pending section is replaced so the queue can never
+     * grow beyond its cap while moving quickly; the replaced section stays
+     * modified and is requested again on a later frame.
+     */
+    enqueueChunkSectionUpdate(chunkSection, cameraChunkX, cameraChunkZ) {
+        let queue = this.chunkSectionUpdateQueue;
+        if (queue.has(chunkSection)) {
+            return;
+        }
+
+        if (queue.size >= WorldRenderer.MAX_UPDATE_QUEUE_SIZE) {
+            let farthestSection = null;
+            let farthestDistance = -1;
+            for (let queuedSection of queue) {
+                let distance = Math.pow(queuedSection.x - cameraChunkX, 2) + Math.pow(queuedSection.z - cameraChunkZ, 2);
+                if (distance > farthestDistance) {
+                    farthestDistance = distance;
+                    farthestSection = queuedSection;
+                }
+            }
+
+            let newDistance = Math.pow(chunkSection.x - cameraChunkX, 2) + Math.pow(chunkSection.z - cameraChunkZ, 2);
+            if (farthestSection === null || newDistance >= farthestDistance) {
+                // The new section is not closer; it stays modified and is
+                // enqueued again on the next frame
+                return;
+            }
+            queue.delete(farthestSection);
+        }
+
+        queue.add(chunkSection);
+    }
+
+    /**
+     * Rebuild as many queued chunk sections as the per-frame budget allows,
+     * always starting with the sections closest to the camera.
+     */
+    processChunkSectionUpdates(cameraChunkX, cameraChunkZ) {
+        if (this.chunkSectionUpdateQueue.size === 0) {
+            return;
+        }
+
+        // Sort the pending sections from near to far. The queue is capped, so
+        // this sort has a constant upper bound regardless of world size.
+        let sortedSections = Array.from(this.chunkSectionUpdateQueue);
+        sortedSections.sort((section1, section2) => {
+            let distance1 = Math.pow(section1.x - cameraChunkX, 2) + Math.pow(section1.z - cameraChunkZ, 2);
+            let distance2 = Math.pow(section2.x - cameraChunkX, 2) + Math.pow(section2.z - cameraChunkZ, 2);
+            return distance1 - distance2;
+        });
+
+        // A forced flush (block place/break) gets a larger one-time budget so
+        // the edited terrain updates immediately, but it is still bounded
+        let budget = WorldRenderer.MAX_REBUILDS_PER_FRAME;
+        if (this.flushRebuild) {
+            this.flushRebuild = false;
+            budget = WorldRenderer.FLUSH_REBUILD_BUDGET;
+        }
+
+        for (let chunkSection of sortedSections) {
+            if (budget <= 0) {
+                break;
+            }
+
+            this.chunkSectionUpdateQueue.delete(chunkSection);
+
+            // Skip sections whose chunk was unloaded while they were queued
+            if (!this.minecraft.world.chunkExists(chunkSection.x, chunkSection.z)) {
+                continue;
+            }
+
+            // Rebuild chunk section
+            chunkSection.rebuild(this);
+            budget--;
         }
     }
 
@@ -640,6 +795,10 @@ export default class WorldRenderer {
         for (let [index, chunk] of world.getChunkProvider().getChunks()) {
             chunk.setModifiedAllSections();
         }
+
+        // Force a re-sort of the chunk render order on the next frame
+        this.lastCameraChunkX = null;
+        this.lastCameraChunkZ = null;
     }
 
     renderHand(partialTicks) {
@@ -793,6 +952,13 @@ export default class WorldRenderer {
     }
 
     reset() {
+        // Drop all pending rebuilds, their sections belong to the old world
+        this.chunkSectionUpdateQueue.clear();
+        this.lastCameraChunkX = null;
+        this.lastCameraChunkZ = null;
+        this.lastRenderDistance = -1;
+        this.flushRebuild = false;
+
         if (this.minecraft.world !== null) {
             this.scene.remove(this.minecraft.world.group);
         }

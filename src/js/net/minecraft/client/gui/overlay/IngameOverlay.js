@@ -164,7 +164,7 @@ export default class IngameOverlay extends Gui {
         let fps = Math.floor(this.minecraft.fps);
         let viewDistance = this.minecraft.settings.viewDistance;
         let lightUpdates = world.lightUpdateQueue.length;
-        let chunkUpdates = worldRenderer.chunkSectionUpdateQueue.length;
+        let chunkUpdates = worldRenderer.chunkSectionUpdateQueue.size;
         let entities = world.entities.length;
         let particles = this.minecraft.particleRenderer.particles.length;
         let skyLight = world.getSavedLightValue(EnumSkyBlock.SKY, blockX, blockY, blockZ);

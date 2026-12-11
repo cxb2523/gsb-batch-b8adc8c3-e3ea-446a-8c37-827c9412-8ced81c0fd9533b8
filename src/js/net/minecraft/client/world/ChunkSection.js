@@ -43,7 +43,7 @@ export default class ChunkSection {
 
     rebuild(renderer) {
         this.isModified = false;
-        this.group.clear();
+        this.clearMeshes();
 
         let ambientOcclusion = this.world.minecraft.settings.ambientOcclusion;
         let tessellator = renderer.blockRenderer.tessellator;
@@ -143,5 +143,27 @@ export default class ChunkSection {
 
     isEmpty() {
         return this.empty;
+    }
+
+    /**
+     * Remove all meshes of this section and release their GPU buffers.
+     * Object3D.clear() only detaches the children, the BufferGeometry objects
+     * would otherwise stay allocated on the GPU forever and leak memory.
+     */
+    clearMeshes() {
+        for (let child of this.group.children) {
+            if (child.geometry !== undefined && child.geometry !== null) {
+                child.geometry.dispose();
+            }
+        }
+        this.group.clear();
+    }
+
+    /**
+     * Fully release the render resources of this section (used when a chunk
+     * leaves the render distance and is unloaded).
+     */
+    dispose() {
+        this.clearMeshes();
     }
 }
