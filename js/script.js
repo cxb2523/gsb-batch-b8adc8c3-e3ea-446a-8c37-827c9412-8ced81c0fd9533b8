@@ -54,7 +54,12 @@ function domContentLoaded() {
     resizeCanvas(false);
   }
   window.addEventListener("blur", (ev) => setGameFocus(false));
-  window.addEventListener("focus", (ev) => setGameFocus(true));
+  window.addEventListener("focus", (ev) => {
+    setGameFocus(true);
+    // Returning to the window/tab may reveal a changed viewport (window was
+    // resized while backgrounded, display scaling changed, etc.).
+    reconcileScreenSize();
+  });
   canvas.onpointerdown = beginPointerDrag;
   canvas.onpointerup = endPointerDrag;
   theDomLoaded = true;
@@ -138,9 +143,14 @@ function startGame() {
     });
     document.addEventListener("visibilitychange", function () {
       if (document.visibilityState === "visible") {
+        // Re-sync geometry before resuming the game: the viewport may have
+        // changed while the tab was hidden (resize/snap/display change), and
+        // a long background stay can leave the GL/canvas state stale.
+        reconcileScreenSize();
         Module.ccall("app_resume", "v");
       } else {
         Module.ccall("app_pause", "v");
+        scheduleScreenSync();
       }
     });
     console.log("Confirming accept in app");
@@ -259,36 +269,264 @@ function parseUrlArgumentInt(name) {
   }
 }
 
-function resizeCanvas(informC) {
-  let iw = window.innerWidth;
-  let ih = window.innerHeight;
-  let canvas = document.getElementById("canvas");
-  let border = document.getElementById("canvas_border");
-  canvas.width = iw * window.devicePixelRatio;
-  canvas.height = ih * window.devicePixelRatio;
-  border.style.marginTop = "0px";
-  let gradient = document.getElementById("gradient");
-  let webViewContent = document.getElementById("webview_content");
-  [gradient, webViewContent].forEach((e) => {
-    if (e) {
-      e.style.left = "0px";
+// ---------------------------------------------------------------------------
+// Screen size synchronization
+//
+// One source of truth for the viewport: the CSS layout box of #canvas, its
+// physical backing store (width/height * devicePixelRatio) and the size/DPR
+// reported to the WASM game through update_screen_size are always derived
+// from the same measurement. Every resize / fullscreen / visibility path
+// funnels through the helpers below so that:
+//   * the canvas fills the visible surface at every stable moment,
+//   * the game's internal coordinate system matches the displayed picture
+//     (the legacy fullscreen path sent a hardcoded dpr=1 with physical px,
+//     which desynced rendering and input on HiDPI displays),
+//   * bursts of resize events are coalesced to at most one game sync per
+//     animation frame and redundant backing-store writes / WASM calls are
+//     skipped, keeping continuous scaling and fullscreen toggling cheap.
+// ---------------------------------------------------------------------------
+var screenSync = {
+  installed: false,
+  keyListenerInstalled: false,
+  rafHandle: 0,
+  trailingTimer: 0,
+  transitionTimer: 0,
+  lastSyncedKey: "",
+  contextLost: false,
+};
+
+function screenGetDpr() {
+  var dpr = window.devicePixelRatio;
+  if (!isFinite(dpr) || dpr <= 0) {
+    return 1;
+  }
+  return dpr;
+}
+
+function screenGetTargetSize() {
+  // While an element is fullscreen its box is the actual visible surface and
+  // can differ from window.innerWidth/innerHeight (element fullscreen).
+  var fsEl =
+    document.fullscreenElement ||
+    document.webkitFullscreenElement ||
+    document.msFullscreenElement;
+  if (fsEl && typeof fsEl.getBoundingClientRect === "function") {
+    var fsRect = fsEl.getBoundingClientRect();
+    if (fsRect.width > 1 && fsRect.height > 1) {
+      return { width: Math.round(fsRect.width), height: Math.round(fsRect.height) };
     }
-  });
-  [canvas, gradient, webViewContent].forEach((e) => {
-    if (e) {
-      e.style.width = iw + "px";
-      e.style.height = ih + "px";
-      e.style.borderRadius = "0px";
+  }
+  var w = window.innerWidth || document.documentElement.clientWidth || 1;
+  var h = window.innerHeight || document.documentElement.clientHeight || 1;
+  return { width: Math.max(1, Math.round(w)), height: Math.max(1, Math.round(h)) };
+}
+
+// Write the measured viewport into the canvas CSS box, its backing store and
+// the overlay layers. Cheap and idempotent; safe to call on every event.
+function applyCanvasGeometry() {
+  var canvas = document.getElementById("canvas");
+  if (!canvas) {
+    return null;
+  }
+  var target = screenGetTargetSize();
+  var cssW = target.width;
+  var cssH = target.height;
+  var dpr = screenGetDpr();
+  var backingW = Math.max(1, Math.round(cssW * dpr));
+  var backingH = Math.max(1, Math.round(cssH * dpr));
+
+  var border = document.getElementById("canvas_border");
+  if (border) {
+    border.style.marginTop = "0px";
+  }
+  var gradient = document.getElementById("gradient");
+  var webViewContent = document.getElementById("webview_content");
+  if (gradient) {
+    gradient.style.left = "0px";
+  }
+  if (webViewContent) {
+    webViewContent.style.left = "0px";
+  }
+
+  var layers = [canvas, gradient, webViewContent];
+  for (var i = 0; i < layers.length; i++) {
+    var el = layers[i];
+    if (!el) {
+      continue;
     }
-  });
-  if (informC && gameStarted && requestedCanvas) {
+    el.style.width = cssW + "px";
+    el.style.height = cssH + "px";
+    el.style.borderRadius = "0px";
+  }
+
+  // Assigning canvas.width/height resets the drawing buffer and GL viewport,
+  // so only do it when the dimensions actually changed.
+  if (canvas.width !== backingW) {
+    canvas.width = backingW;
+  }
+  if (canvas.height !== backingH) {
+    canvas.height = backingH;
+  }
+
+  return { cssW: cssW, cssH: cssH, dpr: dpr, backingW: canvas.width, backingH: canvas.height };
+}
+
+// Push the current geometry into the game. The arguments are exactly the
+// physical backing-store size plus the real DPR (never a hardcoded value).
+function syncGameScreenSize(force) {
+  if (!gameStarted || !requestedCanvas || screenSync.contextLost) {
+    return false;
+  }
+  if (typeof Module === "undefined" || !Module || typeof Module.ccall !== "function") {
+    return false;
+  }
+  var canvas = document.getElementById("canvas");
+  if (!canvas) {
+    return false;
+  }
+  var dpr = screenGetDpr();
+  var key = canvas.width + "x" + canvas.height + "@" + dpr;
+  if (!force && key === screenSync.lastSyncedKey) {
+    return true;
+  }
+  try {
     Module.ccall(
       "update_screen_size",
       "v",
       ["number", "number", "number"],
-      [canvas.width, canvas.height, window.devicePixelRatio]
+      [canvas.width, canvas.height, dpr]
     );
+    screenSync.lastSyncedKey = key;
     updatedScreenSize = true;
+    return true;
+  } catch (err) {
+    // The WASM runtime may not have finished initializing; the next event or
+    // startGame() will retry. Never let a sync failure break the event loop.
+    console.log("update_screen_size failed: " + err);
+    return false;
+  }
+}
+
+// Immediate full application (geometry + game sync). Used by startup and by
+// lifecycle transitions that need the final size right away.
+function applyScreenSize(informC, force) {
+  var geo = applyCanvasGeometry();
+  if (!geo) {
+    return;
+  }
+  if (informC) {
+    syncGameScreenSize(!!force);
+  } else {
+    // Geometry changed before the game started; force the first live sync.
+    screenSync.lastSyncedKey = "";
+  }
+}
+
+// Backward-compatible entry point used by DOMContentLoaded / startGame and by
+// any external harness that still calls window.resizeCanvas(informC).
+function resizeCanvas(informC) {
+  applyScreenSize(!!informC, false);
+}
+
+// Coalesce a burst of geometry events into at most one game sync per frame,
+// with a single trailing flush that guarantees the final size is delivered
+// even when rAF is throttled (background tab) or events stop mid-frame.
+function scheduleScreenSync() {
+  applyCanvasGeometry(); // keep the visible DOM/backing geometry synchronous
+  if (!screenSync.rafHandle) {
+    if (typeof requestAnimationFrame === "function") {
+      screenSync.rafHandle = requestAnimationFrame(function () {
+        screenSync.rafHandle = 0;
+        syncGameScreenSize(false);
+      });
+    } else {
+      screenSync.rafHandle = setTimeout(function () {
+        screenSync.rafHandle = 0;
+        syncGameScreenSize(false);
+      }, 16);
+    }
+  }
+  if (screenSync.trailingTimer) {
+    clearTimeout(screenSync.trailingTimer);
+  }
+  screenSync.trailingTimer = setTimeout(function () {
+    screenSync.trailingTimer = 0;
+    applyScreenSize(true, false);
+  }, 120);
+}
+
+// Immediate reconciliation for tab return / bfcache restore / focus /
+// context restore: apply now (forced) and schedule follow-up convergence for
+// layout or fullscreen style settling a frame later.
+function reconcileScreenSize() {
+  if (screenSync.rafHandle) {
+    if (typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(screenSync.rafHandle);
+    } else {
+      clearTimeout(screenSync.rafHandle);
+    }
+    screenSync.rafHandle = 0;
+  }
+  applyScreenSize(true, true);
+  scheduleScreenSync();
+  if (screenSync.transitionTimer) {
+    clearTimeout(screenSync.transitionTimer);
+  }
+  screenSync.transitionTimer = setTimeout(function () {
+    screenSync.transitionTimer = 0;
+    applyScreenSize(true, true);
+  }, 250);
+}
+
+// Fullscreen transitions can settle layout/style slightly after the event
+// (including adjustments made by the emscripten fullscreen helpers).
+function handleFullscreenChange() {
+  scheduleScreenSync();
+  if (screenSync.transitionTimer) {
+    clearTimeout(screenSync.transitionTimer);
+  }
+  screenSync.transitionTimer = setTimeout(function () {
+    screenSync.transitionTimer = 0;
+    applyScreenSize(true, true);
+  }, 300);
+}
+
+// Register every size/lifecycle listener exactly once.
+function installScreenLifecycle() {
+  if (screenSync.installed) {
+    return;
+  }
+  screenSync.installed = true;
+
+  window.addEventListener("resize", scheduleScreenSync, { passive: true });
+  window.addEventListener(
+    "orientationchange",
+    function () {
+      scheduleScreenSync();
+      setTimeout(function () {
+        applyScreenSize(true, true);
+      }, 250);
+    },
+    { passive: true }
+  );
+
+  document.addEventListener("fullscreenchange", handleFullscreenChange, false);
+  document.addEventListener("webkitfullscreenchange", handleFullscreenChange, false);
+  document.addEventListener("MSFullscreenChange", handleFullscreenChange, false);
+
+  // Restore from bfcache / page re-show (e.g. navigation or tab eviction).
+  window.addEventListener("pageshow", function () {
+    reconcileScreenSize();
+  }, false);
+
+  // Mobile viewport changes (URL bar show/hide, pinch zoom); no-op on desktop.
+  if (
+    window.visualViewport &&
+    typeof window.visualViewport.addEventListener === "function"
+  ) {
+    window.visualViewport.addEventListener("resize", scheduleScreenSync, {
+      passive: true,
+    });
   }
 }
 
@@ -311,28 +549,19 @@ var Module = {
   postRun: [
     function () {
       console.log("postRun() called");
-      document.onfullscreenchange = function () {
-        setTimeout(function () {
-          resizeCanvas(true);
-          if (document.fullscreenElement && gameStarted && requestedCanvas) {
-            let canvas = document.getElementById("canvas");
-            Module.ccall(
-              "update_screen_size",
-              "v",
-              ["number", "number", "number"],
-              [canvas.width, canvas.height, 1]
-            );
-          }
-        }, 500);
-      };
-      window.addEventListener("resize", (event) => resizeCanvas(true), false);
+      // Single, guarded registration of all resize/fullscreen/visibility
+      // size-synchronization paths (see screen sync helpers above).
+      installScreenLifecycle();
       if (theDomLoaded) {
         resizeCanvas(true);
       }
       console.log("Registering keydown listener");
-      window.addEventListener("keydown", (e) => {
-        ccall("keydown_browser", "v", ["string"], [e.key]);
-      });
+      if (!screenSync.keyListenerInstalled) {
+        screenSync.keyListenerInstalled = true;
+        window.addEventListener("keydown", (e) => {
+          ccall("keydown_browser", "v", ["string"], [e.key]);
+        });
+      }
       postRunDone = true;
     },
   ],
@@ -353,8 +582,32 @@ var Module = {
     canvas.addEventListener(
       "webglcontextlost",
       function (e) {
-        alert("WebGL context lost. You will need to reload the page.");
+        // Prevent the default so the browser can restore the context instead
+        // of tearing it down permanently. Do not block with an alert: the
+        // game must be able to recover without a page reload.
+        console.warn("WebGL context lost; awaiting restoration");
+        screenSync.contextLost = true;
         e.preventDefault();
+      },
+      false
+    );
+    canvas.addEventListener(
+      "webglcontextrestored",
+      function () {
+        console.log("WebGL context restored; re-synchronizing screen size");
+        screenSync.contextLost = false;
+        // Let the GL runtime rebuild its state, then force the game to
+        // re-read the canvas dimensions and resume the loop.
+        requestAnimationFrame(function () {
+          reconcileScreenSize();
+        });
+        try {
+          if (gameStarted && Module && typeof Module.ccall === "function") {
+            Module.ccall("app_resume", "v");
+          }
+        } catch (err) {
+          console.log("app_resume after context restore failed: " + err);
+        }
       },
       false
     );
