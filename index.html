@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="it">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="icon" href="data:,">
+    <title>BeeEngine — BeeUI demo</title>
+    <style>
+        body,
+        html {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background: #111;
+        }
+
+        canvas {
+            display: block;
+            margin: 20px auto;
+            background: #1c03f942;
+            border: 4px solid #ffd700;
+        }
+    </style>
+</head>
+
+<body>
+
+    <!-- Il rettangolo di gioco -->
+    <canvas id="testCanvas"></canvas>
+    <div id="controls" style="text-align:center; margin:10px;">
+        <button id="btnLadybug">🐞 F2 Ladybug</button>
+        <button id="btnPause">Pausa</button>
+        <button id="btnResume">Riprendi</button>
+        <button id="btnSlow">0.25x Slow</button>
+        <button id="btnNormal">1x Normale</button>
+        <button id="btnFast">2x Fast</button>
+        <button id="btnStop">Stop</button>
+        <button id="btnAudio">🔊 Audio</button>
+        <a href="examples/platform.html" style="color:#ffd700; margin-left:12px; font-family:monospace;">Demo piattaforme</a>
+        <a href="examples/player.html" style="color:#ffd700; margin-left:12px; font-family:monospace;">Demo player</a>
+        <a href="examples/anim.html" style="color:#ffd700; margin-left:12px; font-family:monospace;">Demo sprite</a>
+    </div>
+    <script>
+        document.getElementById('btnPause').addEventListener('click', () => window.gioco && window.gioco.pause());
+        document.getElementById('btnResume').addEventListener('click', () => window.gioco && window.gioco.resume());
+        document.getElementById('btnStop').addEventListener('click', () => window.gioco && window.gioco.stop());
+        document.getElementById('btnAudio').addEventListener('click', () => {
+            if (window.gioco && window.gioco.audio) window.gioco.audio.unlock();
+        });
+    </script>
+    <!-- The main enemy demo lives in main.js -->
+    <!-- Leave this as it is to see the enemies moving. -->
+    <script type="module" src="main.js"></script>
+</body>
+
+
+</html>
