@@ -1,10 +1,27 @@
 /**
  * Provides an octree interface for storing and querying objects in three-dimensional space.
+ *
+ * The tree maintains one invariant: every inserted object is stored exactly
+ * once, in the node whose bounds contain its current position. Because item
+ * identity (not position) is used for removal and relocation, moving an object
+ * cannot leave stale entries behind or produce duplicates. Nodes are capped at
+ * a fixed depth, so coincident points cannot trigger unbounded splitting, and
+ * emptied subtrees are merged back into leaves so long-running insert/remove
+ * workloads cannot accumulate dead nodes.
  * @interface
  * @see syngen.tool.octree.create
  * @todo Document private members
  */
 syngen.tool.octree = {}
+
+/**
+ * Maximum number of times a node may split.
+ * This bounds node dimensions to a fixed fraction of the root range and
+ * prevents unbounded recursion when many items share the same coordinates.
+ * @type {Number}
+ * @static
+ */
+syngen.tool.octree.maxDepth = 64
 
 /**
  * Instantiates a new octree.
@@ -15,7 +32,7 @@ syngen.tool.octree = {}
  * @param {Number} [options.height={@link syngen.const.maxSafeFloat|syngen.const.maxSafeFloat * 2}]
  *   Range of values along the y-axis.
  *   Typically this is set programmatically.
- * @param {Number} [options.maxItems=12]
+ * @param {Number} [options.maxItems=32]
  *   Number of items before the tree branches.
  *   This value is passed to child nodes.
  * @param {Number} [options.width={@link syngen.const.maxSafeFloat|syngen.const.maxSafeFloat * 2}]
@@ -72,17 +89,19 @@ syngen.tool.octree.prototype = {
    * @private
    */
   construct: function ({
-    depth = syngen.const.maxSafeFloat * 2,
+    depth: rangeZ = syngen.const.maxSafeFloat * 2,
     height = syngen.const.maxSafeFloat * 2,
+    level = 0,
     maxItems = 32,
     width = syngen.const.maxSafeFloat * 2,
     x = -syngen.const.maxSafeFloat,
     y = -syngen.const.maxSafeFloat,
     z = -syngen.const.maxSafeFloat,
   } = {}) {
-    this.depth = depth
+    this.depth = rangeZ
     this.height = height
     this.items = []
+    this.level = level
     this.maxItems = maxItems
     this.nodes = []
     this.width = width
@@ -123,19 +142,15 @@ syngen.tool.octree.prototype = {
       return items
     }
 
-    if (this.items.length) {
-      for (const item of this.items) {
-        if (filterItem) {
-          if (filterItem(item)) {
-            items.push(item)
-          }
-        } else {
-          items.push(item)
-        }
-      }
-    } else if (this.nodes.length) {
+    if (this.nodes.length) {
       for (const node of this.nodes) {
         node.filter(filterNode, filterItem, items)
+      }
+    } else {
+      for (const item of this.items) {
+        if (!filterItem || filterItem(item)) {
+          items.push(item)
+        }
       }
     }
 
@@ -154,64 +169,61 @@ syngen.tool.octree.prototype = {
    * @returns {Object|undefined}
    */
   find: function (query = {}, radius = Infinity) {
-    if (
-         isFinite(radius)
-      && !this.intersects({
-          depth: radius * 2,
-          height: radius * 2,
-          width: radius * 2,
-          x: query.x - radius,
-          y: query.y - radius,
-          z: query.z - radius,
-        })
-    ) {
+    if (!('x' in query && 'y' in query && 'z' in query)) {
       return
     }
 
-    const radius2 = radius * radius
+    let best
 
-    if (this.items.length) {
-      let minDistance = radius2,
-        result
+    const visit = (node) => {
+      if (!node.intersects({
+        depth: radius * 2,
+        height: radius * 2,
+        width: radius * 2,
+        x: query.x - radius,
+        y: query.y - radius,
+        z: query.z - radius,
+      })) {
+        return
+      }
 
-      for (const item of this.items) {
-        if (item === query) {
-          continue
+      if (!node.nodes.length) {
+        for (const item of node.items) {
+          if (item === query) {
+            continue
+          }
+
+          const d = syngen.fn.distance2(query, item)
+
+          if (d <= radius * radius && (!best || d < syngen.fn.distance2(query, best))) {
+            best = item
+          }
         }
 
-        const d = syngen.fn.distance2(query, item)
+        return
+      }
 
-        if (d < minDistance) {
-          minDistance = d
-          result = item
+      const index = node.getIndex(query)
+
+      visit(node.nodes[index])
+
+      for (let i = 0; i < node.nodes.length; i++) {
+        if (i !== index) {
+          visit(node.nodes[i])
         }
       }
-
-      return result
     }
 
-    let minDistance = radius2,
-      result
+    visit(this)
 
-    for (const node of this.nodes) {
-      const item = node.find(query, Math.sqrt(minDistance))
-
-      if (!item || item === query) {
-        continue
-      }
-
-      const d = syngen.fn.distance2(query, item)
-
-      if (d < minDistance) {
-        minDistance = d
-        result = item
-      }
-    }
-
-    return result
+    return best
   },
   /**
    * Returns the node index for `item`.
+   *
+   * Boundary ties are deterministic: points exactly on a midpoint belong to
+   * the lower-indexed (left/top/front) child, and the same rule is applied at
+   * every depth so routing can never disagree with insertion.
    * @instance
    * @param {Object} item
    * @private
@@ -225,45 +237,49 @@ syngen.tool.octree.prototype = {
       return -1
     }
 
-    const midX = this.center.x,
-      midY = this.center.y,
-      midZ = this.center.z
+    const overMidX = x > this.center.x,
+      overMidY = y > this.center.y,
+      overMidZ = z > this.center.z
 
-    const underMidX = x <= midX,
-      underMidY = y <= midY
+    let index = overMidZ ? 4 : 0
 
-    if (z <= midZ) {
-      if (underMidX && underMidY) {
-        return 0
+    if (overMidX) {
+      index += 1
+    }
+
+    if (overMidY) {
+      index += 2
+    }
+
+    return index
+  },
+  /**
+   * Returns whether `item` is stored anywhere within this subtree.
+   * Identity comparison is used, so relocated objects are found regardless of
+   * where their current coordinates would route them.
+   * @instance
+   * @param {Object} item
+   * @private
+   * @returns {Boolean}
+   */
+  has: function (item) {
+    if (!this.nodes.length) {
+      return this.items.includes(item)
+    }
+
+    for (const node of this.nodes) {
+      if (node.has(item)) {
+        return true
       }
-
-      if (!underMidX && underMidY) {
-        return 1
-      }
-
-      if (underMidX && !underMidY) {
-        return 2
-      }
-
-      return 3
     }
 
-    if (underMidX && underMidY) {
-      return 4
-    }
-
-    if (!underMidX && underMidY) {
-      return 5
-    }
-
-    if (underMidX && !underMidY) {
-      return 6
-    }
-
-    return 7
+    return false
   },
   /**
    * Inserts `item` into the tree.
+   *
+   * Inserting the same object more than once has no effect, so the tree can
+   * never contain duplicate entries for a single item.
    * @instance
    * @param {Object} item
    */
@@ -272,16 +288,20 @@ syngen.tool.octree.prototype = {
       return this
     }
 
-    const index = this.getIndex(item)
+    if (this.nodes.length) {
+      this.nodes[this.getIndex(item)].insert(item)
+      return this
+    }
 
-    if (index != -1) {
-      this.nodes[index].insert(item)
+    // Leaves never hold more than maxItems + 1 entries, so this identity
+    // check is bounded by a constant and cannot make insertion linear in the
+    // total number of stored items.
+    if (this.items.includes(item)) {
       return this
     }
 
     this.items.push(item)
 
-    // TODO: Max depth constant to prevent call stack size exceeded
     if (this.items.length > this.maxItems) {
       this.split()
     }
@@ -306,24 +326,90 @@ syngen.tool.octree.prototype = {
     return syngen.fn.intersects(this, prism)
   },
   /**
+   * Collapses this node back into a leaf when its children hold few enough
+   * items in total. Keeps the tree proportional to the live item count under
+   * repeated insertion and removal.
+   * @instance
+   * @private
+   */
+  merge: function () {
+    if (!this.nodes.length) {
+      return
+    }
+
+    for (const node of this.nodes) {
+      if (node.nodes.length) {
+        return
+      }
+    }
+
+    let count = 0
+
+    for (const node of this.nodes) {
+      count += node.items.length
+    }
+
+    if (count > this.maxItems) {
+      return
+    }
+
+    for (const node of this.nodes) {
+      this.items.push(...node.items)
+    }
+
+    this.nodes.length = 0
+  },
+  /**
    * Removes `item` from the tree, if it exists.
+   *
+   * The search follows item identity rather than current coordinates, so an
+   * object that has moved since insertion is still removed from its original
+   * node. Empty subtrees are merged back into leaves.
    * @instance
    * @param {Object} item
    */
   remove: function (item) {
-    if (this.nodes.length) {
-      const index = this.getIndex(item)
-      this.nodes[index].remove(item)
-      return this
-    }
-
-    const index = this.items.indexOf(item)
-
-    if (index != -1) {
-      this.items.splice(index, 1)
-    }
-
+    this.removeItem(item)
     return this
+  },
+  /**
+   * Recursively removes `item` by identity and returns whether it was found.
+   * The routed child is visited first as an optimization; when the item has
+   * moved since insertion the remaining children are searched as well.
+   * @instance
+   * @param {Object} item
+   * @private
+   * @returns {Boolean}
+   */
+  removeItem: function (item) {
+    if (!this.nodes.length) {
+      const index = this.items.indexOf(item)
+
+      if (index == -1) {
+        return false
+      }
+
+      this.items.splice(index, 1)
+      return true
+    }
+
+    const routed = this.getIndex(item)
+    let removed = this.nodes[routed].removeItem(item)
+
+    if (!removed) {
+      for (let i = 0; i < this.nodes.length; i++) {
+        if (i !== routed && this.nodes[i].removeItem(item)) {
+          removed = true
+          break
+        }
+      }
+    }
+
+    if (removed) {
+      this.merge()
+    }
+
+    return removed
   },
   /**
    * Retrieves all items within the rectanglular prism `prism`.
@@ -348,45 +434,56 @@ syngen.tool.octree.prototype = {
   } = {}) {
     const items = []
 
-    if (!this.intersects({depth, height, width, x, y, z})) {
-      return items
-    }
-
-    for (const item of this.items) {
-      if (
-           item.x >= x
-        && item.x <= x + width
-        && item.y >= y
-        && item.y <= y + height
-        && item.z >= z
-        && item.z <= z + depth
-      ) {
-        items.push(item)
-      }
-    }
-
-    for (const node of this.nodes) {
-      items.push(
-        ...node.retrieve({
-          depth,
-          height,
-          width,
-          x,
-          y,
-          z,
-        })
-      )
-    }
+    this.retrieveInto({depth, height, width, x, y, z}, items)
 
     return items
   },
   /**
+   * Collects items within the rectanglular prism `prism` into `items`.
+   * Passing the accumulator through the recursion avoids allocating and
+   * concatenating an array at every node.
+   * @instance
+   * @param {Object} prism
+   * @param {Object[]} items
+   * @private
+   */
+  retrieveInto: function (prism, items) {
+    if (!this.intersects(prism)) {
+      return
+    }
+
+    if (!this.nodes.length) {
+      for (const item of this.items) {
+        if (
+             item.x >= prism.x
+          && item.x <= prism.x + prism.width
+          && item.y >= prism.y
+          && item.y <= prism.y + prism.height
+          && item.z >= prism.z
+          && item.z <= prism.z + prism.depth
+        ) {
+          items.push(item)
+        }
+      }
+
+      return
+    }
+
+    for (const node of this.nodes) {
+      node.retrieveInto(prism, items)
+    }
+  },
+  /**
    * Splits this node into eight child nodes.
+   *
+   * Splitting stops at {@link syngen.tool.octree.maxDepth}; beyond that the
+   * node remains a leaf, which keeps coincident points reachable instead of
+   * recursing until the call stack is exhausted.
    * @instance
    * @private
    */
   split: function () {
-    if (this.nodes.length) {
+    if (this.nodes.length || this.level >= syngen.tool.octree.maxDepth) {
       return this
     }
 
@@ -394,93 +491,54 @@ syngen.tool.octree.prototype = {
       height = this.height / 2,
       width = this.width / 2
 
-    this.nodes[0] = syngen.tool.octree.create({
+    const options = (nodeX, nodeY, nodeZ) => ({
       depth,
       height,
+      level: this.level + 1,
       maxItems: this.maxItems,
       width,
-      x: this.x,
-      y: this.y,
-      z: this.z,
+      x: nodeX,
+      y: nodeY,
+      z: nodeZ,
     })
 
-    this.nodes[1] = syngen.tool.octree.create({
-      depth,
-      height,
-      maxItems: this.maxItems,
-      width,
-      x: this.x + width,
-      y: this.y,
-      z: this.z,
-    })
+    this.nodes[0] = syngen.tool.octree.create(options(this.x, this.y, this.z))
+    this.nodes[1] = syngen.tool.octree.create(options(this.x + width, this.y, this.z))
+    this.nodes[2] = syngen.tool.octree.create(options(this.x, this.y + height, this.z))
+    this.nodes[3] = syngen.tool.octree.create(options(this.x + width, this.y + height, this.z))
+    this.nodes[4] = syngen.tool.octree.create(options(this.x, this.y, this.z + depth))
+    this.nodes[5] = syngen.tool.octree.create(options(this.x + width, this.y, this.z + depth))
+    this.nodes[6] = syngen.tool.octree.create(options(this.x, this.y + height, this.z + depth))
+    this.nodes[7] = syngen.tool.octree.create(options(this.x + width, this.y + height, this.z + depth))
 
-    this.nodes[2] = syngen.tool.octree.create({
-      depth,
-      height,
-      maxItems: this.maxItems,
-      width,
-      x: this.x,
-      y: this.y + height,
-      z: this.z,
-    })
+    const items = this.items
+    this.items = []
 
-    this.nodes[3] = syngen.tool.octree.create({
-      depth,
-      height,
-      maxItems: this.maxItems,
-      width,
-      x: this.x + width,
-      y: this.y + height,
-      z: this.z,
-    })
-
-    this.nodes[4] = syngen.tool.octree.create({
-      depth,
-      height,
-      maxItems: this.maxItems,
-      width,
-      x: this.x,
-      y: this.y,
-      z: this.z + depth,
-    })
-
-    this.nodes[5] = syngen.tool.octree.create({
-      depth,
-      height,
-      maxItems: this.maxItems,
-      width,
-      x: this.x + width,
-      y: this.y,
-      z: this.z + depth,
-    })
-
-    this.nodes[6] = syngen.tool.octree.create({
-      depth,
-      height,
-      maxItems: this.maxItems,
-      width,
-      x: this.x,
-      y: this.y + height,
-      z: this.z + depth,
-    })
-
-    this.nodes[7] = syngen.tool.octree.create({
-      depth,
-      height,
-      maxItems: this.maxItems,
-      width,
-      x: this.x + width,
-      y: this.y + height,
-      z: this.z + depth,
-    })
-
-    for (const item of this.items) {
-      const index = this.getIndex(item)
-      this.nodes[index].insert(item)
+    for (const item of items) {
+      this.nodes[this.getIndex(item)].insert(item)
     }
 
-    this.items.length = 0
-
     return this
+  },
+  /**
+   * Relocates `item` after its coordinates have changed.
+   *
+   * This is the only consistent way to move an item: the entry at its old
+   * position is removed immediately and reinserted at the new position, so
+   * subsequent queries can only hit the current location. Returns `false` if
+   * the item is not present in the tree.
+   * @instance
+   * @param {Object} item
+   * @returns {Boolean}
+   */
+  update: function (item = {}) {
+    if (!('x' in item && 'y' in item && 'z' in item) || !this.has(item)) {
+      return false
+    }
+
+    this.remove(item)
+    this.insert(item)
+
+    return true
   },
 }

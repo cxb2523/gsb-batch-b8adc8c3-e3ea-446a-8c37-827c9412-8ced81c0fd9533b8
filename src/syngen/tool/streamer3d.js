@@ -42,6 +42,13 @@ syngen.tool.streamer3d.prototype = {
 
     return this
   },
+  move: function (item) {
+    // Relocate the item so its old position cannot be hit by later queries.
+    // The set of loaded items is reconciled on the next update cycle.
+    this.tree.update(item)
+
+    return this
+  },
   update: function () {
     // Retrieve objects within radius of position
     const position = syngen.position.getVector()
