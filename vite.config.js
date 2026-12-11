@@ -29,4 +29,10 @@ export default defineConfig({
             "@": path.resolve( import.meta.dirname, dirSrc ),
         },
     },
+    test: {
+        environment: "jsdom",
+        setupFiles: [
+            path.resolve( import.meta.dirname, "./tests/unit/setup.ts" ),
+        ],
+    },
 });

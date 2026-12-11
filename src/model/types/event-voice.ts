@@ -34,7 +34,20 @@ export type EventVoice = {
     outputNode: GainNode;
     frequency: number;
     vo: InstrumentOscillator,
-    gliding: false
+    gliding: false,
+    /**
+     * internal bookkeeping used by the AudioService to manage the voice
+     * lifecycle : whether the nodes have already been returned to the
+     * pool (either after natural playback end or after an explicit stop/
+     * reset), guaranteeing each voice reclaims its resources exactly once
+     */
+    reclaimed?: boolean,
+    /**
+     * immediately tears down the voice, returning its gain structure to the
+     * available pool. Invoked both by the generators' onended handler and
+     * when stopping/resetting playback so no voice can remain orphaned
+     */
+    dispose?: () => void
 };
 
 /**

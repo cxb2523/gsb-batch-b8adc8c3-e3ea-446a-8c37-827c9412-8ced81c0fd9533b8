@@ -140,9 +140,17 @@ export const prepareEnvironment = ( audioContextInstance: BaseAudioContext,
  */
 export const reset = ( resetEventCounter = false ): void => {
     playingEventVoices.forEach(( eventList, instrumentIndex ) => {
+        // work on a snapshot as disposing a voice removes its entry from eventList
         processVoiceLists( Object.values( eventList ) as EventVoiceList[], ( voice: EventVoice, oscillatorIndex: number ) => {
-            returnVoiceNodesToPoolOnPlaybackEnd( instrumentModulesList[ instrumentIndex ], oscillatorIndex, voice, instrumentIndex );
+            // schedule the actual stop (release tail is cut short as playback is halted),
+            // dispose() guarantees the voice returns its nodes to the pool exactly once,
+            // regardless of whether the onended handler has already fired
             stopOscillation( voice.generator, audioContext.currentTime );
+            if ( typeof voice.dispose === "function" ) {
+                voice.dispose();
+            } else {
+                returnVoiceNodesToPoolOnPlaybackEnd( instrumentModulesList[ instrumentIndex ], oscillatorIndex, voice, instrumentIndex );
+            }
         });
         playingEventVoices[ instrumentIndex ] = {};
     });
@@ -230,6 +238,12 @@ export const noteOn = ( event: EffluxAudioEvent, instrument: Instrument,
             // afterwards dispose of playing nodes).
 
             noteOff( event, startTimeInSeconds ); // will clear previously playing notes for event
+
+            // the previous voice list is tracked under the current event id, remove it here
+            // so the release tails of the superseded voices cannot write into the registry
+            // slot of the new voices created below (which reuse the same id until it is reset)
+            delete playingEventVoices[ instrument.index ][ event.id ];
+
             event.id = null;  // generates a new id below
         }
         if ( !event.id ) {
@@ -400,6 +414,21 @@ export const noteOff = ( event: EffluxAudioEvent, startTimeInSeconds = audioCont
  */
 export const getAudioContext = (): BaseAudioContext => audioContext;
 
+/**
+ * DEBUG ONLY : exposes engine-internal voice bookkeeping so the lifecycle can be
+ * verified deterministically in unit tests (not part of the public playback API).
+ * Returns the amount of events currently holding sounding voices for an instrument.
+ */
+export const debugGetPlayingEventCount = ( instrumentIndex: number ): number =>
+    Object.keys( playingEventVoices[ instrumentIndex ]).length;
+
+/**
+ * DEBUG ONLY : returns the amount of gain structures currently available in the
+ * voice pool for given instrument and oscillator index.
+ */
+export const debugGetAvailableVoiceCount = ( instrumentIndex: number, oscillatorIndex: number ): number =>
+    instrumentModulesList[ instrumentIndex ].voices[ oscillatorIndex ].length;
+
 export const isRecording = (): boolean => recordOutput;
 
 let useAnalysers = false;
@@ -569,10 +598,15 @@ function returnUnusedVoiceNodesToPool( instrumentModules: InstrumentModules, osc
 
 function returnVoiceNodesToPoolOnPlaybackEnd( instrumentModules: InstrumentModules, oscillatorIndex: number,
     eventVoice: EventVoice, instrumentIndex: number, eventId: number = -1 ): void {
-    eventVoice.generator.onended = (): void => {
-        // OscillatorNodes will automatically disconnect() after stopping
-        // except for PWM which has a custom implementation
-        eventVoice.generator.disconnect();
+
+    const reclaimVoice = (): void => {
+        // guarantee the voice reclaims its resources exactly once : this can be invoked
+        // both by the generators' onended handler and by an explicit stop/reset while the
+        // generator is still sounding (e.g. release tail, halt or song switch)
+        if ( eventVoice.reclaimed ) {
+            return;
+        }
+        eventVoice.reclaimed = true;
 
         // delete the associated event from the playback list
         // we delay this until the voices have actually halted playback
@@ -604,11 +638,21 @@ function returnVoiceNodesToPoolOnPlaybackEnd( instrumentModules: InstrumentModul
         // brings the benefit of a more stable engine as it ensures all scheduled parameters are discarded, providing
         // a clean reset for the next use (otherwise over time / under CPU stress ADSR changes would not restore properly)
         // this can be tested by looping a 16th note hi-hat noise (w/ slight release) pattern for a while
-        
+
         eventVoice.gain.disconnect();
         eventVoice.outputNode.disconnect();
 
         instrumentModules.voices[ oscillatorIndex ].push( createVoiceGainStructure( instrumentModules.output ));
+    };
+
+    // expose the deterministic teardown so reset()/noteOff paths can release the resources
+    // immediately instead of relying solely on the asynchronous onended callback
+    eventVoice.dispose = reclaimVoice;
+    eventVoice.generator.onended = (): void => {
+        // OscillatorNodes will automatically disconnect() after stopping
+        // except for PWM which has a custom implementation
+        eventVoice.generator.disconnect();
+        reclaimVoice();
     };
 }
 
