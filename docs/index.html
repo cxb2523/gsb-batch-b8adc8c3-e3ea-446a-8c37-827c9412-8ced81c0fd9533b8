@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Flappin UFO: a Flappy Bird style web game with a UFO and asteroids</title>
+<meta name="description" content="Flappin UFO is a Flappy Bird style browser game: tap to thrust a UFO through asteroid pillars on levels that get longer, with a leaderboard and a ghost replay of the best run. Source for React 19, TypeScript and Vite.">
+<link rel="canonical" href="https://nirholas.github.io/flappin-ufo/">
+<link rel="icon" type="image/png" href="https://nirholas.github.io/flappin-ufo/icon.png">
+<meta property="og:site_name" content="Flappin UFO">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://nirholas.github.io/flappin-ufo/">
+<meta property="og:title" content="Flappin UFO: a Flappy Bird style web game with a UFO and asteroids">
+<meta property="og:description" content="Tap to thrust a UFO through asteroid pillars. Levels get longer and tighter, and a ghost UFO replays the best run.">
+<meta property="og:image" content="https://nirholas.github.io/flappin-ufo/cover-photo.png">
+<meta property="og:image:width" content="1090">
+<meta property="og:image:height" content="419">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Flappin UFO: a Flappy Bird style web game with a UFO and asteroids">
+<meta name="twitter:description" content="Tap to thrust a UFO through asteroid pillars. Levels get longer and tighter, and a ghost UFO replays the best run.">
+<meta name="twitter:image" content="https://nirholas.github.io/flappin-ufo/cover-photo.png">
+<script type="application/ld+json">{
+ "@context": "https://schema.org",
+ "@type": "SoftwareSourceCode",
+ "name": "Flappin UFO",
+ "description": "A Flappy Bird style web game where you pilot a UFO through fields of asteroids. Levels get longer and tighter as you progress. Built with React 19, TypeScript and Vite.",
+ "url": "https://nirholas.github.io/flappin-ufo/",
+ "image": "https://nirholas.github.io/flappin-ufo/cover-photo.png",
+ "codeRepository": "https://github.com/nirholas/flappin-ufo",
+ "programmingLanguage": "TypeScript",
+ "runtimePlatform": "Web browser",
+ "author": {
+  "@type": "Person",
+  "name": "nirholas",
+  "url": "https://github.com/nirholas"
+ }
+}</script>
+<style>
+*,*::before,*::after{box-sizing:border-box}
+:root{--bg:#0b0d12;--panel:#12151d;--panel2:#161a24;--line:#242a38;--fg:#e7eaf3;
+ --muted:#98a1b8;--accent:#6ea8fe;--accent2:#8b7cf6;--ok:#3ddc97;--radius:14px}
+@media(prefers-color-scheme:light){:root{--bg:#f7f8fb;--panel:#fff;--panel2:#f2f4f9;
+ --line:#e3e7ef;--fg:#131722;--muted:#5b6479;--accent:#2563eb;--accent2:#7c3aed;--ok:#0f9d69}}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.65 ui-sans-serif,-apple-system,"Segoe UI",Inter,Roboto,sans-serif;-webkit-font-smoothing:antialiased}
+a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
+.wrap{max-width:1080px;margin:0 auto;padding:0 20px}
+header.site{position:sticky;top:0;z-index:20;backdrop-filter:blur(12px);
+ background:color-mix(in srgb,var(--bg) 86%,transparent);border-bottom:1px solid var(--line)}
+header.site .wrap{display:flex;align-items:center;gap:18px;height:60px}
+.brand{font-weight:700;font-size:17px;letter-spacing:-.02em;color:var(--fg)}
+.brand span{background:linear-gradient(92deg,var(--accent),var(--accent2));-webkit-background-clip:text;background-clip:text;color:transparent}
+nav.top{display:flex;gap:16px;font-size:14px;margin-left:auto;flex-wrap:wrap}
+.hero{padding:64px 0 34px}
+.eyebrow{display:inline-block;border:1px solid var(--line);background:var(--panel);
+ border-radius:999px;padding:5px 13px;font-size:12px;color:var(--muted);margin-bottom:16px}
+.hero h1{margin:0 0 14px;font-size:clamp(32px,5.2vw,52px);letter-spacing:-.035em;line-height:1.06}
+.hero .lede{margin:0;color:var(--muted);font-size:19px;max-width:66ch}
+.cta{display:flex;gap:11px;flex-wrap:wrap;margin-top:26px}
+.btn{background:var(--accent);color:#fff;border-radius:11px;padding:11px 19px;font-weight:600;font-size:15px}
+.btn:hover{text-decoration:none;filter:brightness(1.08)}
+.btn.ghost{background:transparent;color:var(--fg);border:1px solid var(--line)}
+.install{margin-top:26px;background:var(--panel);border:1px solid var(--line);border-radius:12px;
+ padding:14px 16px;display:flex;align-items:center;gap:12px;max-width:640px}
+.install code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:14px;flex:1;overflow-x:auto;white-space:nowrap}
+.copy{background:var(--panel2);border:1px solid var(--line);color:var(--muted);border-radius:8px;
+ padding:6px 11px;font-size:12px;cursor:pointer;flex-shrink:0}
+.copy:hover{color:var(--fg);border-color:var(--accent)}
+section{padding:36px 0;border-top:1px solid var(--line)}
+h2.sec{margin:0 0 6px;font-size:24px;letter-spacing:-.02em}
+.sub{margin:0 0 22px;color:var(--muted)}
+.grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(250px,1fr))}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:18px;
+ transition:transform .16s ease,border-color .16s ease}
+.card:hover{transform:translateY(-2px);border-color:var(--accent)}
+.card h3{margin:0 0 7px;font-size:16px}
+.card p{margin:0;color:var(--muted);font-size:14px}
+pre{background:var(--panel2);border:1px solid var(--line);border-radius:11px;padding:15px;
+ overflow-x:auto;font-size:13.5px;line-height:1.6}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+:not(pre)>code{background:var(--panel2);border-radius:5px;padding:.15em .42em;font-size:.9em}
+table{border-collapse:collapse;width:100%;font-size:14px;display:block;overflow-x:auto}
+th,td{border:1px solid var(--line);padding:9px 12px;text-align:left}
+th{background:var(--panel2)}
+footer.site{border-top:1px solid var(--line);padding:28px 0 40px;color:var(--muted);font-size:13.5px}
+.badges{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+.badge{border:1px solid var(--line);border-radius:999px;padding:3px 11px;font-size:12px;color:var(--muted)}
+</style></head><body>
+</head><body>
+<header class="site"><div class="wrap">
+  <a class="brand" href="./">Flappin UFO <span>docs</span></a>
+  <nav class="top">
+    <a href="#play">How to play</a><a href="#start">Run it</a><a href="#faq">FAQ</a>
+    <a href="https://github.com/nirholas/flappin-ufo">GitHub</a>
+  </nav>
+</div></header>
+<main class="wrap">
+<section class="hero" style="border:0">
+  <span class="eyebrow">nirholas / flappin-ufo</span>
+  <h1>Flappin UFO</h1>
+  <p class="lede">Flappin UFO is a Flappy Bird style web game where you pilot a UFO through fields of asteroids. Levels get longer and tighter as you progress, and a ghost UFO replays the best run so you can race it.</p>
+  <div class="cta">
+    <a class="btn" href="#start">Run it locally</a>
+    <a class="btn ghost" href="https://github.com/nirholas/flappin-ufo">View source</a>
+  </div>
+  <div class="install"><code>git clone https://github.com/nirholas/flappin-ufo.git &amp;&amp; cd flappin-ufo &amp;&amp; yarn &amp;&amp; yarn dev</code><button class="copy" type="button">Copy</button></div>
+  <p class="sub" style="margin-top:14px">There is no public deployment right now. The earlier Vercel host is offline, so you run the game from source.</p>
+</section>
+
+<section id="play"><h2 class="sec">How to play</h2><p class="sub">One input: press and hold, or tap.</p>
+<div class="grid">
+<div class="card"><h3>Thrust and fall</h3><p>Press and hold with a mouse or touch to thrust upward. Release to fall.</p></div>
+<div class="card"><h3>Pillars</h3><p>Fly through the gaps between asteroid pillars. Each pillar you pass adds to your score.</p></div>
+<div class="card"><h3>Levels</h3><p>Level 1 has 7 pillars. Each level adds 2 more, and the asteroids grow taller so the gaps tighten, up to a cap.</p></div>
+<div class="card"><h3>Ghost replay</h3><p>A ghost UFO replays the current top run alongside you.</p></div>
+<div class="card"><h3>Leaderboard</h3><p>Scores are stored in <code>localStorage</code> by default. Set up the optional Upstash Redis API for a shared global board.</p></div>
+<div class="card"><h3>Stack</h3><p>React 19, TypeScript 5.7, Vite 7, Tailwind CSS 4 and Vitest.</p></div>
+</div></section>
+
+<section id="start">
+  <h2 class="sec">Run it locally</h2>
+  <p class="sub">Needs Node.js and yarn. Open the local URL that Vite prints.</p>
+  <pre><code>git clone https://github.com/nirholas/flappin-ufo.git
+cd flappin-ufo
+yarn
+yarn dev</code></pre>
+  <table><thead><tr><th>Command</th><th>Does</th></tr></thead><tbody>
+  <tr><td><code>yarn dev</code></td><td>Start the Vite dev server</td></tr>
+  <tr><td><code>yarn build</code></td><td>Type-check and build a static site into <code>dist/</code></td></tr>
+  <tr><td><code>yarn preview</code></td><td>Preview the production build</td></tr>
+  <tr><td><code>yarn lint</code></td><td>Run ESLint</td></tr>
+  <tr><td><code>yarn test</code></td><td>Run the Vitest suite once</td></tr></tbody></table>
+  <p>More detail: <a href="https://github.com/nirholas/flappin-ufo/blob/main/docs/getting-started.md">getting started</a> and <a href="https://github.com/nirholas/flappin-ufo/blob/main/docs/examples.md">examples</a>.</p>
+</section>
+
+<section id="faq">
+  <h2 class="sec">FAQ</h2>
+  <h3>Can I play Flappin UFO online?</h3>
+  <p>Not at the moment. The previous host (flappin-ufo.vercel.app) is offline. <code>yarn build</code> produces a static site any host can serve, or run <code>yarn dev</code> locally.</p>
+  <h3>Does it work without the leaderboard API?</h3>
+  <p>Yes. If the API is absent or a call fails, the client falls back to a leaderboard kept in your browser's <code>localStorage</code>.</p>
+  <h3>Is it open source?</h3>
+  <p>The source is public, but the LICENSE file reserves all rights, so it is not open source. Read the <a href="https://github.com/nirholas/flappin-ufo/blob/main/LICENSE">LICENSE</a> before reusing code.</p>
+</section>
+</main>
+<footer class="site"><div class="wrap">
+  <a href="https://github.com/nirholas/flappin-ufo">github.com/nirholas/flappin-ufo</a>
+  &middot; <a href="https://github.com/nirholas/flappin-ufo/blob/main/README.md">README</a>
+</div></footer>
+<script>
+document.querySelectorAll('.copy').forEach(function(b){b.addEventListener('click',async function(){
+  var t=b.previousElementSibling.innerText.trim();
+  try{await navigator.clipboard.writeText(t);var o=b.innerText;b.innerText='Copied';
+      setTimeout(function(){b.innerText=o;},1400);}catch(e){b.innerText='Press Ctrl+C';}
+});});
+</script></body></html>
