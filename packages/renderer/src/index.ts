@@ -53,6 +53,7 @@ export type {
   PickSource,
 } from './spriteLayer'
 export type { SpriteLayerWind } from './spriteLayer'
+export { invalidatePickSource, releasePickSource } from './spritePick'
 export {
   TileLayerData,
   createTileLayerComponent,

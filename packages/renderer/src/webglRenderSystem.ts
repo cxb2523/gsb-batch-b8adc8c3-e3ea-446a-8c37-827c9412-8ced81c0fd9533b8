@@ -26,6 +26,7 @@ import { clampCameraToBounds } from './components/camera2d'
 import type { SpriteLayer, LayerAtlas, PickSource } from './spriteLayer'
 import type { SpriteLayerRenderer, LayerCamera, ResolvedAtlas } from './spriteLayerGL'
 import { createDynamicCanvasHandle, type DynamicCanvasOptions, type ManagedDynamicCanvas } from './dynamicCanvas'
+import { invalidatePickSource, releasePickSource } from './spritePick'
 import {
   spriteLayerRendererFactory,
   textEntityBatcherFactory,
@@ -1358,6 +1359,7 @@ export class RenderSystem implements System {
 
   registerDynamicCanvas(id: string, canvas: HTMLCanvasElement | OffscreenCanvas): void {
     const { gl } = this
+    invalidatePickSource(canvas) // a fresh canvas' pixels must be (re-)read for picking
     const tex = gl.createTexture()!
     gl.bindTexture(gl.TEXTURE_2D, tex)
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas)
@@ -1389,6 +1391,7 @@ export class RenderSystem implements System {
   markDynamicCanvasDirty(id: string, x?: number, y?: number, w?: number, h?: number): void {
     const entry = this._dynamicCanvases.get(id)
     if (!entry) return
+    invalidatePickSource(entry.canvas) // repainted: picking re-reads the pixels once
     if (x === undefined || y === undefined || w === undefined || h === undefined) {
       entry.x1 = -1
     } else if (!entry.dirty) {
@@ -1445,6 +1448,7 @@ export class RenderSystem implements System {
   unregisterDynamicCanvas(id: string): void {
     const entry = this._dynamicCanvases.get(id)
     if (!entry) return
+    releasePickSource(entry.canvas) // drop the cached hit mask with the canvas
     this.gl.deleteTexture(entry.tex)
     this._statTexFree(entry.tex)
     this._dynamicCanvases.delete(id)
@@ -1771,6 +1775,7 @@ export class RenderSystem implements System {
     this.shapeTextures.clear()
     this.parallaxTextures.clear()
     this.textureCache.clear()
+    for (const e of this._dynamicCanvases.values()) releasePickSource(e.canvas)
     this._dynamicCanvases.clear()
     this.failedImages.clear()
   }

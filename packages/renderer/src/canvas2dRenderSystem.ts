@@ -17,9 +17,10 @@ import type { ParallaxLayerComponent } from './components/parallaxLayer'
 import type { TextComponent } from './components/text'
 import type { TrailComponent } from './components/trail'
 import type { TileLayerComponent, TileLayerData } from './tileLayer'
-import type { SpriteLayer, LayerAtlas } from './spriteLayer'
+import type { SpriteLayer, LayerAtlas, PickSource } from './spriteLayer'
 import type { TextLayer } from './textLayer'
 import { createDynamicCanvasHandle, type DynamicCanvasOptions, type ManagedDynamicCanvas } from './dynamicCanvas'
+import { invalidatePickSource, releasePickSource } from './spritePick'
 import { parseCSSColor } from './colorParser'
 import { createPostProcessStack, type PostProcessStack } from './postProcess'
 import { createRenderLayerManager, type RenderLayerManager } from './renderLayers'
@@ -229,6 +230,13 @@ export class Canvas2DRenderSystem implements System {
 
   addSpriteLayer(layer: SpriteLayer): void {
     if (!this.spriteLayers.includes(layer)) this.spriteLayers.push(layer)
+    // Alpha-tested / opaque-bounds picking reads the atlas pixels the renderer already holds.
+    layer.pixelSource ??= (atlas) =>
+      (atlas.dynamicSrc !== undefined
+        ? this.dynamicCanvases.get(atlas.dynamicSrc)
+        : atlas.src !== undefined
+          ? this.images.get(atlas.src)
+          : undefined) as PickSource | undefined
   }
 
   removeSpriteLayer(layer: SpriteLayer): void {
@@ -258,14 +266,20 @@ export class Canvas2DRenderSystem implements System {
     return createDynamicCanvasHandle(this, opts)
   }
 
-  /** The canvas is drawn live every frame, so there is nothing to upload. */
+  /** The canvas is drawn live every frame, so there is nothing to upload — but picking caches its pixels. */
   registerDynamicCanvas(id: string, canvas: HTMLCanvasElement | OffscreenCanvas): void {
+    invalidatePickSource(canvas)
     this.dynamicCanvases.set(id, canvas)
   }
 
-  markDynamicCanvasDirty(_id: string, _x?: number, _y?: number, _w?: number, _h?: number): void {}
+  markDynamicCanvasDirty(id: string, _x?: number, _y?: number, _w?: number, _h?: number): void {
+    const c = this.dynamicCanvases.get(id)
+    if (c) invalidatePickSource(c) // repainted: picking re-reads the pixels once
+  }
 
   unregisterDynamicCanvas(id: string): void {
+    const c = this.dynamicCanvases.get(id)
+    if (c) releasePickSource(c) // drop the cached hit mask with the canvas
     this.dynamicCanvases.delete(id)
   }
 
@@ -285,6 +299,7 @@ export class Canvas2DRenderSystem implements System {
     this.tints.clear()
     this.images.clear()
     this.parallaxImages.clear()
+    for (const c of this.dynamicCanvases.values()) releasePickSource(c)
     this.dynamicCanvases.clear()
     this.spriteLayers.length = 0
     this.textLayers.length = 0

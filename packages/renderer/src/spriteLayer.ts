@@ -4,7 +4,15 @@ import { registerSpriteLayerRenderer } from './layerRegistry'
 import { radixSortOrder } from './radixSort'
 import { SpriteLayerRenderer } from './spriteLayerGL'
 import { SPRITE_FLIP_X, SPRITE_FLIP_Y, SPRITE_HIDDEN, SPRITE_UNTEXTURED } from './spriteLayerFlags'
-import { frameRect, opaqueBounds, readAtlasMask, type AtlasMask, type FrameHit, type PickSource } from './spritePick'
+import {
+  frameRect,
+  getAtlasMask,
+  invalidatePickSource,
+  opaqueBounds,
+  type AtlasMask,
+  type FrameHit,
+  type PickSource,
+} from './spritePick'
 
 export type { FrameHit, PickSource } from './spritePick'
 
@@ -16,8 +24,10 @@ export const NO_SPRITE = -1
 
 export interface PickOptions {
   /**
-   * Only count texels whose alpha is above this (0-255) as hits. Reads the atlas
-   * pixels once (cached; call `invalidateHitMasks()` after repainting a dynamic canvas).
+   * Only count texels whose alpha is above this (0-255) as hits. The atlas pixels
+   * are read once and cached per source; repainting a dynamic canvas (`markDirty`)
+   * or calling `markAtlasDirty()` for an `image` atlas re-reads them on the next
+   * pick automatically (see `invalidateHitMasks()` for manual invalidation).
    * Default: the layer's `pickAlpha` (0 = off).
    */
   alpha?: number
@@ -230,7 +240,6 @@ export class SpriteLayer {
    */
   pixelSource: ((atlas: LayerAtlas) => PickSource | undefined) | null = null
 
-  private _masks = new Map<LayerAtlas, AtlasMask | null>()
   private _keyIds = new Map<string, number>()
   private _keys: string[] = []
 
@@ -542,13 +551,16 @@ export class SpriteLayer {
   }
 
   /**
-   * Re-upload atlas `i`'s `image` on the next frame. Call it after repainting a canvas that is
-   * used as `image`; sources that never change need no call.
+   * Re-upload atlas `i`'s `image` on the next frame and re-read its pixels for
+   * picking. Call it after repainting a canvas that is used as `image`; sources
+   * that never change need no call.
    */
   markAtlasDirty(i = 0): void {
     const a = this.atlases[i]
     if (!a) return
     a.imageVersion = (a.imageVersion ?? 0) + 1
+    const src = (a.image as PickSource | undefined) ?? this.pixelSource?.(a)
+    if (src) invalidatePickSource(src)
     this._repack = true
     this.changed()
   }
@@ -755,9 +767,17 @@ export class SpriteLayer {
     }
   }
 
-  /** Forget cached atlas alpha masks and opaque bounds (call after repainting a dynamic canvas atlas). */
+  /**
+   * Forget the cached atlas alpha masks and opaque bounds of every source this layer
+   * picks from; the next pick re-reads them once. Rarely needed: repainting a dynamic
+   * canvas (`markDirty`) or `markAtlasDirty()` already invalidates, and the cache is
+   * shared, so this also reaches other layers picking from the same sources.
+   */
   invalidateHitMasks(): void {
-    this._masks.clear()
+    for (const atlas of this.atlases) {
+      const src = (atlas.image as PickSource | undefined) ?? this.pixelSource?.(atlas)
+      if (src) invalidatePickSource(src)
+    }
   }
 
   /** Stable int32 id for a string key (for `add(..., 'person:42')`); `keyOf` maps it back. Ids start at 2^30. */
@@ -786,13 +806,9 @@ export class SpriteLayer {
   private maskOf(atlas: LayerAtlas): AtlasMask | null {
     const src = (atlas.image as PickSource | undefined) ?? this.pixelSource?.(atlas)
     if (!src) return null
-    let m = this._masks.get(atlas)
-    if (m === undefined || (m !== null && m.source !== src)) {
-      m = readAtlasMask(src)
-      // not loaded / unreadable yet: retry next time instead of caching the miss
-      if (m) this._masks.set(atlas, m)
-    }
-    return m ?? null
+    // Shared per-source cache: a repaint, resize or image swap is seen by every
+    // layer using this source, and repeated picks reuse the one cached read.
+    return getAtlasMask(src)
   }
 
   /** Hit region of sprite `i` as fractions of its quad, into `_frac`; false = nothing is hittable. */
