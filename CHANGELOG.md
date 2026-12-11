@@ -6,6 +6,16 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- **Pause/resume no longer repeats or skips notes.** Playback now restarts from an explicit song-time offset in a single scheduling pass. Notes already finished before the pause point are dropped; a note still sounding across the pause point resumes with its remaining duration. Previously resume played a short duplicate of the opening, and the progress bar could disagree with what was heard.
+- **Seeking stays in sync with the display.** Seeking while playing re-anchors the audio clock and cuts any note already sounding at the old position (no residual audio), and seeking while paused positions the next play. The share page (`/play`) and embed use the same offset-based start.
+- **30-second export matches playback.** Exports always render the opening of the song (never the live playback position), with no note decimation, and copy the same channel timbre (duty cycle, wave preset, noise mode) and mix levels used live. Previously the export could start from wherever playback was and omitted notes.
+- **Removed a per-role rewind bug** in the procedural engine that could restart a finished track over the others (heard as repeated notes and a position reset).
+- **No more node leak on repeated playback.** The APU overwrote each oscillator's `onended` cleanup, so oscillators and gains were never disconnected. It now uses listeners, so long sessions of replaying one song no longer accumulate audio nodes.
+
+### Changed
+- `npm run verify:playback` runs a headless (mock Web Audio) check of pause/resume/seek/export behaviour.
+
 ### Changed
 - Guide page links moved from the home page footer into the FAQ under "More".
 

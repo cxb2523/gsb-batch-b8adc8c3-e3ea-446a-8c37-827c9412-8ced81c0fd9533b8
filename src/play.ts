@@ -376,13 +376,13 @@ async function main(): Promise<void> {
 
       setUiPlaying(true);
       motifEngine.setVolume(1);
-      await motifEngine.play();
-      // Seek to remembered position (for pause/resume and scrub-before-play)
-      if (durationSec > 0 && playOffsetSec > 0) {
-        resumeProgress = playOffsetSec / durationSec;
-      }
-      if (resumeProgress > 0) motifEngine.seek(resumeProgress);
-      // Local progress tracking
+      // Start directly at the remembered position. The play offset is derived
+      // from the same progress value so audio and UI cannot disagree.
+      const startProgress = durationSec > 0 ? Math.max(0, Math.min(1, playOffsetSec / durationSec)) : 0;
+      resumeProgress = startProgress;
+      await motifEngine.play(startProgress);
+      // Local progress tracking starts from the position we actually played.
+      playOffsetSec = startProgress * durationSec;
       playStartMs = performance.now() - playOffsetSec * 1000;
       startProgressUpdates();
       showTimeRow();

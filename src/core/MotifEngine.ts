@@ -126,7 +126,7 @@ export class MotifEngine {
     this.synthesisEngine.setupLayers(roleAssignments);
   }
 
-  async play(): Promise<void> {
+  async play(progress: number = 0): Promise<void> {
     if (!this.audioContext || !this.synthesisEngine) {
       throw new Error('No audio generated yet');
     }
@@ -135,7 +135,10 @@ export class MotifEngine {
       await this.audioContext.resume();
     }
 
-    this.synthesisEngine.start();
+    const safeProgress = Number.isFinite(progress) ? Math.max(0, Math.min(1, progress)) : 0;
+    // Start directly at the requested position; no second seek pass means the
+    // first audible notes match the requested progress.
+    this.synthesisEngine.startAt(safeProgress);
   }
 
   stop(): void {
@@ -170,9 +173,15 @@ export class MotifEngine {
   }
 
   seek(progress: number): void {
-    if (this.synthesisEngine) {
-      this.synthesisEngine.seek(progress);
-    }
+    if (!this.synthesisEngine) return;
+    const safeProgress = Number.isFinite(progress) ? Math.max(0, Math.min(1, progress)) : 0;
+    // Seeking only applies to live playback; a paused engine is resumed at the
+    // desired position by passing progress to play().
+    this.synthesisEngine.seek(safeProgress);
+  }
+
+  getIsPlaying(): boolean {
+    return this.synthesisEngine?.getIsPlaying() ?? false;
   }
 
   getProgress(): number {

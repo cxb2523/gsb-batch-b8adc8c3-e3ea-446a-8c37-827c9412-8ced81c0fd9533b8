@@ -10,6 +10,16 @@ export class SynthesisEngine {
   private schedulerIntervalId: number | null = null;
   private startTime = 0;
   private nextEventIndex = new Map<Role, number>();
+  /**
+   * Song position (seconds) that playback was last started/seeked to. Used to
+   * report the audible position and to keep progress sane between the seek
+   * call and the next audio-clock tick.
+   */
+  private baseOffsetSec = 0;
+  /** Peaks of already-scheduled note envelopes, so seek/stop can cut them. */
+  private activeEnvelopes: Set<GainNode> = new Set();
+  /** Oscillators paired with active envelopes, so they can be stopped early. */
+  private activeOscillators: Map<GainNode, OscillatorNode> = new Map();
 
   constructor(audioContext: AudioContext, config: MotifConfig) {
     this.audioContext = audioContext;
@@ -41,6 +51,13 @@ export class SynthesisEngine {
   setupLayers(assignments: RoleAssignment[]): void {
     // Clean up existing layers
     this.cleanupLayers();
+
+    // Keep every role's events/chords time-ordered. Scheduling, seeking
+    // (binary search) and duration reporting all assume sorted lists.
+    for (const assignment of assignments) {
+      assignment.events.sort((a, b) => a.time - b.time);
+      assignment.chords.sort((a, b) => a.time - b.time);
+    }
 
     // Find the earliest event time across all assignments
     let earliestTime = Infinity;
@@ -80,14 +97,35 @@ export class SynthesisEngine {
   }
 
   start(): void {
-    if (this.isPlaying) return;
+    this.startAt(0);
+  }
+
+  /**
+   * Begin playback from an absolute progress position (0-1). This is the
+   * primitive behind resume and seek, and it starts in a single pass so the
+   * audible position and the reported position agree from the first note.
+   */
+  startAt(progress: number): void {
+    const safeProgress = Number.isFinite(progress) ? Math.max(0, Math.min(1, progress)) : 0;
+
+    if (this.isPlaying) {
+      this.seek(safeProgress);
+      return;
+    }
+
+    const duration = this.getDuration();
+    const targetTime = safeProgress * duration;
+
+    this.cutScheduledNotes();
 
     this.isPlaying = true;
-    this.startTime = this.audioContext.currentTime;
+    this.startTime = this.audioContext.currentTime - targetTime;
+    this.baseOffsetSec = targetTime;
 
-    // Reset event indices
-    for (const role of this.roleAssignments.keys()) {
-      this.nextEventIndex.set(role, 0);
+    // Reset event indices to the requested position
+    for (const [role, assignment] of this.roleAssignments) {
+      const playable = this.usesChords(role, assignment) ? assignment.chords : assignment.events;
+      this.nextEventIndex.set(role, this.findIndexAtOrAfter(playable, targetTime));
     }
 
     // Restore layer gains (they may have been faded to 0 on stop)
@@ -105,8 +143,17 @@ export class SynthesisEngine {
   }
 
   stop(): void {
+    // Always silence scheduled notes, even if start() was never called (e.g.
+    // a stop() issued while paused). Otherwise notes scheduled before the
+    // pause keep sounding.
+    this.cutScheduledNotes();
+
     if (!this.isPlaying) return;
 
+    // Remember exactly where playback stopped so getCurrentTime()/getProgress()
+    // keep reporting the pause position rather than collapsing to the last
+    // seek target (or zero).
+    this.baseOffsetSec = Math.max(0, this.audioContext.currentTime - this.startTime);
     this.isPlaying = false;
 
     if (this.schedulerIntervalId) {
@@ -122,42 +169,63 @@ export class SynthesisEngine {
     this.masterGain.gain.value = Math.max(0, Math.min(1, volume));
   }
 
+  getIsPlaying(): boolean {
+    return this.isPlaying;
+  }
+
   seek(progress: number): void {
     if (!this.isPlaying) return;
 
     // Calculate the new start time based on progress
     const duration = this.getDuration();
-    const targetTime = progress * duration;
+    const targetTime = Math.max(0, Math.min(duration, progress * duration));
+
+    // Cut whatever is currently sounding so the old position does not bleed
+    // into the new one (heard as a repeated or overlapping opening).
+    this.cutScheduledNotes();
 
     // Adjust startTime to effectively seek to the target position
     this.startTime = this.audioContext.currentTime - targetTime;
+    this.baseOffsetSec = targetTime;
 
     // Reset event indices to the appropriate position
     for (const [role, assignment] of this.roleAssignments) {
-      const events = assignment.events;
-      if (events.length > 0) {
-        // Find the first event after the target time
-        let index = 0;
-        while (index < events.length && events[index].time < targetTime) {
-          index++;
-        }
-        this.nextEventIndex.set(role, index);
-      }
+      const playable = this.usesChords(role, assignment) ? assignment.chords : assignment.events;
+      this.nextEventIndex.set(role, this.findIndexAtOrAfter(playable, targetTime));
     }
   }
 
-  getProgress(): number {
-    if (!this.isPlaying) return 0;
+  /**
+   * Whether a role is scheduled from its chord list rather than its events.
+   * Mirrors the branch in scheduleRoleEvents().
+   */
+  private usesChords(role: Role, assignment: RoleAssignment): boolean {
+    return (role === 'drone' || role === 'texture') && assignment.chords.length > 0;
+  }
 
+  /**
+   * Index of the first item whose onset is at or after `targetTime`.
+   * Both event and chord lists are sorted by time at setup.
+   */
+  private findIndexAtOrAfter(items: Array<{ time: number }>, targetTime: number): number {
+    let low = 0;
+    let high = items.length;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      if (items[mid].time < targetTime) low = mid + 1;
+      else high = mid;
+    }
+    return low;
+  }
+
+  getProgress(): number {
     const duration = this.getDuration();
     if (duration === 0) return 0;
-
-    const currentTime = this.audioContext.currentTime - this.startTime;
-    return Math.max(0, Math.min(1, currentTime / duration));
+    return Math.max(0, Math.min(1, this.getCurrentTime() / duration));
   }
 
   getCurrentTime(): number {
-    if (!this.isPlaying) return 0;
+    if (!this.isPlaying) return Math.max(0, this.baseOffsetSec);
     return Math.max(0, this.audioContext.currentTime - this.startTime);
   }
 
@@ -296,7 +364,10 @@ export class SynthesisEngine {
 
     osc.start(when);
     osc.stop(when + duration + releaseTime + 0.01); // Stop after envelope completes
-    
+
+    // Track so a seek/stop can silence this note before its scheduled end.
+    this.trackEnvelope(envelope, osc, when + duration + releaseTime + 0.01);
+
     // Clean up after note ends
     setTimeout(() => {
       try {
@@ -358,17 +429,10 @@ export class SynthesisEngine {
       chordIndex++;
     }
     
-    // Update the next event index
+    // Update the next event index. Do not loop: playing on past the end would
+    // restart one role over the others (heard as repeated notes) and reset the
+    // reported position. The UI stops playback when the song ends.
     this.nextEventIndex.set(role, chordIndex);
-    
-    // Loop if we've reached the end
-    if (chordIndex >= chords.length) {
-      this.nextEventIndex.set(role, 0);
-      // Reset start time for looping
-      if (Array.from(this.nextEventIndex.values()).every(idx => idx === 0)) {
-        this.startTime = this.audioContext.currentTime;
-      }
-    }
   }
 
   private scheduleSingleEvents(role: Role, events: NoteEvent[], scheduleUntil: number): void {
@@ -395,17 +459,9 @@ export class SynthesisEngine {
       eventIndex++;
     }
     
-    // Update the next event index
+    // Update the next event index. Do not loop: restarting a finished role
+    // while others play on produces repeated notes and a position reset.
     this.nextEventIndex.set(role, eventIndex);
-    
-    // Loop if we've reached the end
-    if (eventIndex >= events.length) {
-      this.nextEventIndex.set(role, 0);
-      // Reset start time for looping
-      if (Array.from(this.nextEventIndex.values()).every(idx => idx === 0)) {
-        this.startTime = this.audioContext.currentTime;
-      }
-    }
   }
 
 
@@ -478,6 +534,8 @@ export class SynthesisEngine {
       osc.start(when);
       osc.stop(when + duration + releaseTime + 0.01); // Stop after envelope completes
 
+      this.trackEnvelope(envelope, osc, when + duration + releaseTime + 0.01);
+
       // Clean up after note ends
       setTimeout(() => {
         try {
@@ -488,6 +546,45 @@ export class SynthesisEngine {
         }
       }, (duration + releaseTime + 0.1) * 1000);
     }
+  }
+
+  /**
+   * Track an envelope/oscillator pair so it can be cut short on seek/stop.
+   */
+  private trackEnvelope(envelope: GainNode, osc: OscillatorNode, _endTime: number): void {
+    this.activeEnvelopes.add(envelope);
+    this.activeOscillators.set(envelope, osc);
+    const cleanup = () => {
+      this.activeEnvelopes.delete(envelope);
+      this.activeOscillators.delete(envelope);
+      try { envelope.disconnect(); } catch { /* noop */ }
+      try { osc.disconnect(); } catch { /* noop */ }
+    };
+    osc.onended = cleanup;
+  }
+
+  /**
+   * Immediately silence every note that has been scheduled but has not yet
+   * finished. Used by seek() and stop() so no stale sound bleeds into a new
+   * position, and so no long note occupies a node slot after a jump.
+   */
+  private cutScheduledNotes(): void {
+    const now = this.audioContext.currentTime;
+    for (const envelope of this.activeEnvelopes) {
+      try {
+        envelope.gain.cancelScheduledValues(now);
+        envelope.gain.setValueAtTime(envelope.gain.value, now);
+        envelope.gain.linearRampToValueAtTime(0, now + 0.02);
+      } catch {
+        // Node may already be disconnected
+      }
+      const osc = this.activeOscillators.get(envelope);
+      if (osc) {
+        try { osc.stop(now + 0.02); } catch { /* already stopped */ }
+      }
+    }
+    this.activeEnvelopes.clear();
+    this.activeOscillators.clear();
   }
 
   private cleanupLayers(): void {

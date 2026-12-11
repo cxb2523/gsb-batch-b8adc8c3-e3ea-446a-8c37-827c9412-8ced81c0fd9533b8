@@ -42,6 +42,9 @@ A change is successful if someone can:
 - hit Play and hear it
 - hit Stop and try another result
 
+## Recent Improvements (2026-12-12)
+- **Playback seek/pause/resume correctness**: the Game Boy player drives all transport from one primitive, `playFrom(offsetSec)`. Pause/resume and seeking re-enter the song at an explicit offset in a single scheduling pass (notes ending before the offset are dropped; held notes resume with their remaining duration), so the opening is never duplicated or skipped and the reported position matches what is heard. Export (`renderToBuffer`) always renders the opening of the song, capped at 30s, with no note decimation, and copies the live channel timbre (duty/preset/mode/levels). The APU now composes node cleanup via listeners instead of overwriting `onended`, so repeated playback no longer leaks oscillators. The procedural engine used by `/play` and embeds shares the same offset-based transport (`startAt`/`seek`/`stop` remember position, no per-role rewind). Headless checks: `npm run verify:playback` (v2) and `npm run verify:playback:v1`.
+
 ## Recent Improvements (2026-11-25)
 - **v2.1.0 — Usage stats + top played chart**: `src/services/stats.ts` sends fire-and-forget events (search, play, save, share, open) to `POST /api/e`; `worker/stats.ts` stores them in D1 (`STATS` binding, `migrations/0001_events.sql`). `GET /api/top` returns the top 10 plays over 30 days (one per visitor per song per day), cached 10 min, shown on the home page when 3+ songs qualify. Visitor key = HMAC(IP + UA) with secret `STATS_SALT` + UTC day; no IPs stored. `npm run stats` reads the numbers. New schema changes: add a numbered file in `migrations/` and run `npx wrangler d1 migrations apply wario-stats --remote`.
 

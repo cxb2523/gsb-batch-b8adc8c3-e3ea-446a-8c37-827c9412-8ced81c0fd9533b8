@@ -726,6 +726,8 @@ class MotifApp {
       await this.motifEngine.play();
       if (requestId !== this.searchRequestId) { this.motifEngine.stop(); return; }
 
+      this.motifResumeProgress = 0;
+      this.motifCurrentTime.textContent = this.formatTime(0);
       this.isMotifPlaying = true;
       this.playPauseBtn.disabled = false;
       this.playPauseBtn.textContent = 'Pause';
@@ -758,6 +760,11 @@ class MotifApp {
   }
 
   private handleMotifStop(): void {
+    // Remember where audio actually stopped so a later Play resumes there
+    // instead of restarting from the beginning.
+    if (this.isMotifPlaying) {
+      this.motifResumeProgress = this.motifEngine.getProgress();
+    }
     this.motifEngine.stop();
     this.isMotifPlaying = false;
     this.playPauseBtn.textContent = 'Play';
@@ -800,11 +807,14 @@ class MotifApp {
     this.motifProgressFill.style.width = `${progress * 100}%`;
     this.motifCurrentTime.textContent = this.formatTime(currentTime);
 
-    // Auto-pause at end
+    // Auto-stop at end
     const duration = this.motifEngine.getDuration();
     if (duration > 0 && progress >= 0.999) {
       this.motifResumeProgress = 0;
-      this.handleMotifStop();
+      this.motifEngine.stop();
+      this.isMotifPlaying = false;
+      this.playPauseBtn.textContent = 'Play';
+      this.stopMotifProgressUpdates();
       this.motifCurrentTime.textContent = this.formatTime(duration);
       this.motifProgressBar.value = '100';
       this.motifProgressFill.style.width = '100%';
@@ -1087,10 +1097,12 @@ class MotifApp {
       await unlockAudio();
 
       this.motifEngine.setVolume(0.8);
-      await this.motifEngine.play();
-      if (this.motifResumeProgress > 0) this.motifEngine.seek(this.motifResumeProgress);
+      // Start directly at the remembered position: a single scheduling pass
+      // means no duplicate/missing opening notes on resume.
+      await this.motifEngine.play(this.motifResumeProgress);
       this.isMotifPlaying = true;
       this.playPauseBtn.textContent = 'Pause';
+      this.updateMotifProgress();
       this.startMotifProgressUpdates();
     } catch (error) {
       this.updateStatus(`Playback error: ${error instanceof Error ? error.message : 'Please try again.'}`);

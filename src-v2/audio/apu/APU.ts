@@ -295,15 +295,20 @@ export class GameBoyAPU {
   
   /**
    * Track an audio node for stop functionality.
+   *
+   * Uses an event listener rather than assigning `onended` so it composes with
+   * the disconnect-cleanup the channels already install; assigning would
+   * overwrite theirs and leak every node/gain pair across repeated playback.
    */
   private trackNode(node: OscillatorNode | AudioBufferSourceNode, _stopTime: number): void {
     this.activeNodes.add(node);
-    
-    // Auto-remove when the node ends naturally
-    const cleanup = () => {
-      this.activeNodes.delete(node);
-    };
-    node.onended = cleanup;
+    node.addEventListener(
+      'ended',
+      () => {
+        this.activeNodes.delete(node);
+      },
+      { once: true }
+    );
   }
   
   /**
@@ -405,7 +410,15 @@ export class GameBoyAPU {
       gain.gain.value = Math.max(0, Math.min(1, volume));
     }
   }
-  
+
+  /**
+   * Get individual channel volume (0 when the channel is not present).
+   */
+  getChannelVolume(channelId: ChannelId): number {
+    const gain = this.channelGains.get(channelId);
+    return gain ? gain.gain.value : 0;
+  }
+
   /**
    * Set master volume.
    */
