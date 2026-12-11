@@ -16,7 +16,10 @@ export class DiffuserNodeUI extends DSPNode {
     }
 
     initAudio(ctx) {
-        this.cleanupModulation();
+        // Tear down any previously built chain so a re-init starts from a
+        // clean state (no leftover LFOs or orphaned filter cascades).
+        this.cleanupAudio();
+
         // --- 1. Create Input and Output Gains ---
         this.inputGain = ctx.createGain();
         this.outputGain = ctx.createGain();
@@ -144,7 +147,24 @@ export class DiffuserNodeUI extends DSPNode {
         this.modGains = [];
     }
 
-    onRemoved() {
+    // Stop all modulation sources AND disconnect the entire filter cascade
+    // plus the I/O gains, so a removed node releases every internal
+    // AudioNode instead of relying on garbage collection.
+    cleanupAudio() {
         this.cleanupModulation();
+        if (this.filterChain) {
+            this.filterChain.forEach(ap => {
+                try { ap.disconnect(); } catch (e) { }
+            });
+        }
+        if (this.inputGain) { try { this.inputGain.disconnect(); } catch (e) { } }
+        if (this.outputGain) { try { this.outputGain.disconnect(); } catch (e) { } }
+        this.filterChain = [];
+        this.inputGain = null;
+        this.outputGain = null;
+    }
+
+    onRemoved() {
+        this.cleanupAudio();
     }
 }

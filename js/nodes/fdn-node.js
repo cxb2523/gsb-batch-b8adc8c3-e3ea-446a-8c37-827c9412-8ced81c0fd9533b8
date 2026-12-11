@@ -10,21 +10,14 @@ export class FDNNodeUI extends DSPNode {
         this.delays = [];
         this.feedbackGains = [];
         this.dampers = [];
+        this.hpfs = [];
         this.lfos = [];
         this.lfoGains = [];
 
-        const sampleRate = 48000;
-
-        this.baseDelays = [
-            571 / sampleRate,
-            779 / sampleRate,
-            903 / sampleRate,
-            1127 / sampleRate,
-            1349 / sampleRate,
-            1491 / sampleRate,
-            1557 / sampleRate,
-            1617 / sampleRate
-        ];
+        // Delay lengths in samples; converted to seconds with the real
+        // AudioContext sample rate inside initAudio.
+        this.baseDelaySamples = [571, 779, 903, 1127, 1349, 1491, 1557, 1617];
+        this.baseDelays = this.baseDelaySamples.map(s => s / 48000);
 
         // LFO Tuning Offsets (in Hz) for Modulation Diversity
         this.lfoTuningOffsets = [0, 0.01, 0.0142, 0.02, 0.025, 0.028235, 0.03151, 0.0343341];
@@ -37,6 +30,14 @@ export class FDNNodeUI extends DSPNode {
     }
 
     initAudio(ctx) {
+        // Release any previously built graph (re-init must start clean:
+        // no leftover LFOs, no ringing delay lines from a prior life).
+        this.cleanupAudio();
+
+        // Recompute base delays against the real context sample rate.
+        const sampleRate = (ctx && ctx.sampleRate) || 48000;
+        this.baseDelays = this.baseDelaySamples.map(s => s / sampleRate);
+
         // --- 1. Master I/O ---
         this.inputGain = ctx.createGain();
         this.outputMixer = ctx.createGain();
@@ -45,17 +46,10 @@ export class FDNNodeUI extends DSPNode {
         // Formula: Output = Input - (2/N * Sum)
         this.matrixSum = ctx.createGain();
 
-        // CRITICAL FIX: Dynamic scaling based on N. 
+        // CRITICAL FIX: Dynamic scaling based on N.
         // For N=8, this becomes -0.25. For N=4, it was -0.5.
         const scalingFactor = -2.0 / this.N;
         this.matrixSum.gain.value = scalingFactor;
-
-        // Cleanup
-        this.delays = [];
-        this.feedbackGains = [];
-        this.dampers = [];
-        this.lfos = [];
-        this.lfoGains = [];
 
         // --- 3. Construct the Feedback Loops ---
         for (let i = 0; i < this.N; i++) {
@@ -90,6 +84,7 @@ export class FDNNodeUI extends DSPNode {
             hpf.type = 'highpass';
             hpf.frequency.value = 20;
             hpf.Q.value = -3; // Standard Butterworth-ish response
+            this.hpfs.push(hpf);
 
             // 2. Lowpass (Damping)
             // STABILITY FIX: Q=0 is physically accurate (1-pole). 
@@ -205,5 +200,47 @@ export class FDNNodeUI extends DSPNode {
         const depth = this.modAmount * 0.001;
         const now = ctx.currentTime;
         this.lfoGains.forEach(gn => gn.gain.setTargetAtTime(depth, now, 0.02));
+    }
+
+    // Stop every modulation source and tear down the whole internal graph.
+    // The feedback loop (delay -> filters -> matrixSum -> delay) is a
+    // self-sustaining cycle: unless it is explicitly broken it keeps the
+    // delay lines (and their memory) alive and processing forever, even
+    // after the node is removed from the patch.
+    cleanupAudio() {
+        if (this.lfos) {
+            this.lfos.forEach(osc => {
+                try { osc.stop(); } catch (e) { }
+                try { osc.disconnect(); } catch (e) { }
+            });
+        }
+        const disconnectAll = (list) => {
+            if (!list) return;
+            list.forEach(node => {
+                try { node.disconnect(); } catch (e) { }
+            });
+        };
+        disconnectAll(this.lfoGains);
+        disconnectAll(this.delays);
+        disconnectAll(this.feedbackGains);
+        disconnectAll(this.hpfs);
+        disconnectAll(this.dampers);
+        if (this.matrixSum) { try { this.matrixSum.disconnect(); } catch (e) { } }
+        if (this.inputGain) { try { this.inputGain.disconnect(); } catch (e) { } }
+        if (this.outputMixer) { try { this.outputMixer.disconnect(); } catch (e) { } }
+
+        this.delays = [];
+        this.feedbackGains = [];
+        this.dampers = [];
+        this.hpfs = [];
+        this.lfos = [];
+        this.lfoGains = [];
+        this.matrixSum = null;
+        this.inputGain = null;
+        this.outputMixer = null;
+    }
+
+    onRemoved() {
+        this.cleanupAudio();
     }
 }
