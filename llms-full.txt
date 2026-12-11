@@ -67,7 +67,7 @@ The API surface:
 - [src/App.tsx](src/App.tsx): wiring: refs, rAF tick, phase-driven side effects, recording, ghost
 - [src/game/state.ts](src/game/state.ts): phase state machine (`title`, `idle`, `playing`, `crashing`, `levelEnding` and more) as a pure reducer
 - [src/game/pillars.ts](src/game/pillars.ts): pillar count and height generation per level
-- [src/game/recording.ts](src/game/recording.ts): compact event-edge recording and replay lookup
+- [src/game/recording.ts](src/game/recording.ts): per-flight compact event-edge recording, bounded compaction and replay lookup
 - [src/lib/leaderboard.ts](src/lib/leaderboard.ts): leaderboard client (localStorage in dev, fetch in prod, with fallback)
 - [src/components/](src/components/): `TitleScreen`, `GameOverScreen`, `LevelUpOverlay`, `Pillars`, `Player`, `GameplayBackground`, `Ghost`, `Leaderboard`, `NameInput`
 - [src/useRequestAnimationFrame.ts](src/useRequestAnimationFrame.ts): rAF hook driving the per-frame check
@@ -106,7 +106,7 @@ Set `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` (or `KV_REST_API_URL
 
 ### What is the ghost UFO?
 
-A recording of the current top run, stored as compact input edges, that replays next to you so you can race it.
+A recording of the current top run, stored as compact input edges, that replays next to you so you can race it. Each flight (level attempt) is its own segment on a zero-based clock, so the ghost restarts cleanly on every level, restart and crash; over-long segments are compacted instead of truncating, and an empty or finished tape parks the ghost rather than erroring.
 
 ### Can I reuse the code?
 

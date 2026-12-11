@@ -104,7 +104,7 @@ Set `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` (or `KV_REST_API_URL
 
 ### What is the ghost UFO?
 
-A recording of the current top run, stored as compact input edges, that replays next to you so you can race it.
+A recording of the current top run, stored as compact input edges, that replays next to you so you can race it. Each level attempt (flight) is recorded as its own segment on a zero-based clock, so the ghost restarts from the start of every flight with no time offset carried over from a previous level, restart or crash. A segment that grows past its event limit is compacted by coarsening its time resolution rather than dropping later input, keeping every replay bounded in size and cheap to evaluate (a binary search per frame). When there is no best run, the tape is empty, or playback passes its last event, the ghost stays hidden or holds its final pose instead of erroring. Submitting a new best run adopts it immediately for the next flight while a cache-busting refetch reconciles with the server.
 
 ### Can I reuse the code?
 

@@ -1,38 +1,57 @@
 import { useEffect, useRef, useState } from "react";
 import cx from "classnames";
 import Alien from "../images/alien.png";
-import { type Recording, valueAt } from "../game/recording";
+import {
+  type RecordingSegment,
+  recordingDurationMs,
+  valueAt,
+} from "../game/recording";
 
 type Props = {
-  recording: Recording;
-  /** Toggles to a new identity each time a fresh playthrough begins, restarting the replay clock. */
-  runId: string | number;
-  /** Only animate while the live game is active. */
+  /** The best run's tape for the flight currently being played. */
+  segment: RecordingSegment | null;
+  /** New identity for every flight; changing it restarts the replay clock at zero. */
+  flightKey: string | number;
+  /** Only animate while the live game is actually flying. */
   active: boolean;
   windowHeight: number;
 };
 
-export const Ghost = ({ recording, runId, active, windowHeight }: Props) => {
+export const Ghost = ({
+  segment,
+  flightKey,
+  active,
+  windowHeight,
+}: Props) => {
   const [up, setUp] = useState(false);
   const startRef = useRef<number | null>(null);
 
   useEffect(() => {
+    // Every (re)start parks the ghost at the neutral start pose and clears any
+    // time offset left over from a previous flight.
     setUp(false);
     startRef.current = null;
-    if (!active || recording.length === 0) return;
+    if (!active || !segment || segment.length === 0) return;
 
+    const duration = recordingDurationMs(segment);
     let raf = 0;
     startRef.current = performance.now();
     const tick = () => {
       const elapsed = performance.now() - (startRef.current ?? 0);
-      setUp(valueAt(recording, elapsed));
+      // Past the end of the tape: hold the final state and stop scheduling,
+      // rather than looping, jittering or burning frames on a finished replay.
+      if (elapsed >= duration) {
+        setUp(valueAt(segment, duration));
+        return;
+      }
+      setUp(valueAt(segment, elapsed));
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [recording, runId, active]);
+  }, [segment, flightKey, active]);
 
-  if (!active || recording.length === 0) return null;
+  if (!active || !segment || segment.length === 0) return null;
 
   const transform = up
     ? `translateY(${windowHeight * -1}px)`

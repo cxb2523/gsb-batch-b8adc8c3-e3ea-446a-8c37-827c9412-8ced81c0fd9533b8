@@ -24,7 +24,12 @@ import {
   isScrolling,
   showFlame as shouldShowFlame,
 } from "./game/state";
-import { appendEvent, type Recording } from "./game/recording";
+import {
+  appendEvent,
+  segmentForFlight,
+  type Recording,
+  type RecordingSegment,
+} from "./game/recording";
 import {
   getStoredPlayerName,
   leaderboard,
@@ -61,9 +66,12 @@ export default function App() {
   );
 
   // ---- Recording ----------------------------------------------------------
+  // One segment per flight (level attempt); each segment keeps its own
+  // zero-based clock so a replay restarts from the start of every flight.
   const recordingRef = useRef<Recording>([]);
-  const recordingStartRef = useRef<number | null>(null);
-  const [runId, setRunId] = useState(0);
+  const activeSegmentRef = useRef<RecordingSegment | null>(null);
+  const flightStartRef = useRef<number | null>(null);
+  const [flightKey, setFlightKey] = useState(0);
 
   // ---- Ghost --------------------------------------------------------------
   const [ghostRun, setGhostRun] = useState<RunWithRecording | null>(null);
@@ -75,7 +83,15 @@ export default function App() {
   const [playerName, setPlayerName] = useState(() => getStoredPlayerName());
 
   useEffect(() => {
-    leaderboard.bestRunWithRecording().then(setGhostRun);
+    let cancelled = false;
+    leaderboard
+      .bestRunWithRecording({ forceFresh: leaderboardRefresh > 0 })
+      .then((run) => {
+        if (!cancelled) setGhostRun(run);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [leaderboardRefresh]);
 
   useEffect(() => {
@@ -114,36 +130,44 @@ export default function App() {
     }
   }, [state.phase]);
 
-  // Recording lifecycle: start a fresh tape when a run begins; stop when it ends.
+  // Flight lifecycle: a fresh, zero-clocked segment starts whenever real
+  // flying begins; leaving play freezes it without carrying time or input into
+  // the next flight. Returning to level 1 (restart / title) wipes the whole run.
   useEffect(() => {
-    if (state.phase === "playing" && recordingStartRef.current === null) {
-      recordingStartRef.current = performance.now();
-      recordingRef.current = [[0, false]];
-      setRunId((id) => id + 1);
+    if (state.phase === "playing" && flightStartRef.current === null) {
+      const segment: RecordingSegment = [[0, false]];
+      activeSegmentRef.current = segment;
+      recordingRef.current = [...recordingRef.current, segment];
+      flightStartRef.current = performance.now();
+      setFlightKey((key) => key + 1);
       setSubmitted(false);
+      return;
     }
-    if (state.phase === "title" || state.phase === "idle") {
-      // resetting state outside an active run
-      if (state.phase === "idle" && state.level === 1) {
-        recordingStartRef.current = null;
-      }
+    if (state.phase !== "playing" && flightStartRef.current !== null) {
+      // Any non-playing phase ends the current flight: crash settlement, level
+      // transition and game over all read the frozen segment, never a live one.
+      flightStartRef.current = null;
+      activeSegmentRef.current = null;
+    }
+    if (
+      (state.phase === "idle" && state.level === 1) ||
+      state.phase === "title"
+    ) {
+      recordingRef.current = [];
     }
   }, [state.phase, state.level]);
 
-  // Capture every playerUp edge into the tape.
+  // Capture every playerUp edge into the active flight's segment only.
   useEffect(() => {
-    if (recordingStartRef.current === null) return;
+    const segment = activeSegmentRef.current;
+    if (flightStartRef.current === null || segment === null) return;
     if (state.phase !== "playing") return;
-    const t = performance.now() - recordingStartRef.current;
-    recordingRef.current = appendEvent(recordingRef.current, t, state.playerUp);
+    const t = performance.now() - flightStartRef.current;
+    activeSegmentRef.current = appendEvent(segment, t, state.playerUp);
+    // Keep the submitted array pointing at the compacted replacement.
+    recordingRef.current[recordingRef.current.length - 1] =
+      activeSegmentRef.current;
   }, [state.playerUp, state.phase]);
-
-  // On game over, freeze the recording (it stays in recordingRef for submission).
-  useEffect(() => {
-    if (state.phase === "gameOver") {
-      recordingStartRef.current = null;
-    }
-  }, [state.phase]);
 
   const tick = useCallback(() => {
     if (state.phase !== "playing") return;
@@ -216,14 +240,25 @@ export default function App() {
     setSubmitting(true);
     setPlayerName(name);
     setStoredPlayerName(name);
+    const recording = recordingRef.current;
     try {
-      await leaderboard.submitRun({
+      const run = await leaderboard.submitRun({
         name,
         score: state.gameScore,
         level: state.level,
-        recording: recordingRef.current,
+        recording,
       });
       setSubmitted(true);
+      // Adopt the new record immediately instead of waiting for the refetch:
+      // the next flight races against the freshly submitted trajectory.
+      const submittedRun: RunWithRecording = { ...run, recording };
+      setGhostRun((current) =>
+        current === null || run.score > current.score
+          ? submittedRun
+          : current,
+      );
+      // Reconcile with the server (e.g. a higher score landed meanwhile),
+      // bypassing any cached ghost response.
       setLeaderboardRefresh((n) => n + 1);
     } finally {
       setSubmitting(false);
@@ -257,8 +292,8 @@ export default function App() {
 
       {ghostRun && (
         <Ghost
-          recording={ghostRun.recording}
-          runId={`${ghostRun.id}:${runId}`}
+          segment={segmentForFlight(ghostRun.recording, state.level - 1)}
+          flightKey={`${ghostRun.id}:${flightKey}`}
           active={state.phase === "playing"}
           windowHeight={windowHeight}
         />

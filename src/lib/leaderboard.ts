@@ -1,4 +1,4 @@
-import type { Recording } from "../game/recording";
+import { normalizeRecording, type Recording } from "../game/recording";
 
 export type Run = {
   id: string;
@@ -12,7 +12,7 @@ export type RunWithRecording = Run & { recording: Recording };
 
 export type LeaderboardClient = {
   topRuns(limit: number): Promise<Run[]>;
-  bestRunWithRecording(): Promise<RunWithRecording | null>;
+  bestRunWithRecording(options?: { forceFresh?: boolean }): Promise<RunWithRecording | null>;
   submitRun(run: Omit<RunWithRecording, "id" | "createdAt">): Promise<Run>;
 };
 
@@ -25,7 +25,12 @@ const readLocalRuns = (): RunWithRecording[] => {
     const raw = localStorage.getItem(LS_RUNS_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    // Normalise so runs saved by older builds (a flat tape) keep replaying.
+    return parsed.map((run: Partial<RunWithRecording>) => ({
+      ...(run as RunWithRecording),
+      recording: normalizeRecording(run.recording),
+    }));
   } catch {
     return [];
   }
@@ -100,11 +105,15 @@ const remoteLeaderboard = (base: string): LeaderboardClient => ({
     const data = (await res.json()) as { runs: Run[] };
     return data.runs;
   },
-  async bestRunWithRecording() {
-    const res = await fetch(`${base}/ghost`);
+  async bestRunWithRecording(options) {
+    const suffix = options?.forceFresh
+      ? `?fresh=${Date.now()}`
+      : "";
+    const res = await fetch(`${base}/ghost${suffix}`);
     if (res.status === 404) return null;
     if (!res.ok) throw new Error(`ghost fetch failed: ${res.status}`);
-    return (await res.json()) as RunWithRecording;
+    const data = (await res.json()) as RunWithRecording;
+    return { ...data, recording: normalizeRecording(data.recording) };
   },
   async submitRun(input) {
     const res = await fetch(`${base}/runs`, {
@@ -129,11 +138,11 @@ const withFallback = (
       return fallback.topRuns(limit);
     }
   },
-  async bestRunWithRecording() {
+  async bestRunWithRecording(options) {
     try {
-      return await primary.bestRunWithRecording();
+      return await primary.bestRunWithRecording(options);
     } catch {
-      return fallback.bestRunWithRecording();
+      return fallback.bestRunWithRecording(options);
     }
   },
   async submitRun(input) {
@@ -144,6 +153,9 @@ const withFallback = (
     }
   },
 });
+
+export const createRemoteLeaderboard = (base: string): LeaderboardClient =>
+  remoteLeaderboard(base);
 
 const base = remoteBase();
 export const leaderboard: LeaderboardClient = base
