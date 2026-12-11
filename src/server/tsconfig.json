@@ -1,0 +1,8 @@
+{
+  "compilerOptions": {
+    "outDir": "../../build/server/",
+    "allowJs": true,
+    "target": "es6"
+  },
+  "include": ["./**/*"]
+}
