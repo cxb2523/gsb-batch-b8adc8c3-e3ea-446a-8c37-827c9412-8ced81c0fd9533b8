@@ -326,7 +326,8 @@
                 </v-btn>
                 <v-btn
                   text
-                  :disabled="!isRecordingValid"
+                  :disabled="!isRecordingValid || recordingPhase === 'starting'"
+                  :loading="recordingPhase === 'starting'"
                   @click="startRecording"
                 >
                   Record
@@ -352,12 +353,14 @@
               <v-spacer />
               <v-btn
                 text
+                :disabled="recordingPhase === 'finishing'"
                 @click="cancelRecording"
               >
                 Cancel
               </v-btn>
               <v-btn
                 text
+                :disabled="recordingPhase === 'finishing'"
                 @click="stopRecording"
               >
                 Stop and Save
