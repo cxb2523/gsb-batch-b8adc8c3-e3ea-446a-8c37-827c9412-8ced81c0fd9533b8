@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pulsr</title>
+<meta name="description" content="interactive 3d pulsar burst visualiser. play music in another tab and share it here.">
+<meta name="theme-color" content="#000000">
+<link rel="icon" href="/favicon.ico" sizes="32x32">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<!-- What a pasted link unfurls into. The addresses are absolute because the services that
+     fetch them do not resolve relative ones. -->
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="pulsr">
+<meta property="og:title" content="pulsr">
+<meta property="og:description" content="interactive 3d pulsar burst visualiser. play music in another tab and share it here.">
+<meta property="og:url" content="https://pulsrviz.app/">
+<meta property="og:image" content="https://pulsrviz.app/preview.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="PULSR above a stack of white ridge lines on black, with the words PLAY SOME MUSIC? underneath">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="/src/styles.css">
+</head>
+<body data-view="cover">
+<canvas id="ridge"></canvas>
+<!-- In portrait, where a video app puts its own tabs, buttons and caption: drawn over the
+     picture, never into it, so a take does not have them. -->
+<div id="safe" aria-hidden="true"><i class="top"></i><i class="rail"></i><i class="caption"></i></div>
+
+<div id="poster">
+  <h1 id="title">PULSR</h1>
+  <button id="prompt">PLAY SOME MUSIC?</button>
+</div>
+
+<main id="intro" hidden>
+  <button class="link" id="back">back</button>
+  <div id="card">
+    <div id="about">
+      <h2>pulsr</h2>
+      <p id="lede">interactive 3d pulsar burst visualiser</p>
+    </div>
+    <p id="notice" role="status" hidden></p>
+    <div class="step" id="step1">
+      <p id="you"></p>
+      <div id="ways"></div>
+      <a class="way" id="getapp" target="_blank" rel="noopener" hidden><b id="getapp-name"></b><span id="getapp-what"></span></a>
+      <p class="aside" id="elsewhere" hidden><span id="elsewhere-text"></span> <button class="link" id="copylink" hidden>copy the link</button></p>
+      <p class="aside" id="quiet" hidden>or <button class="link" id="alsomic">listen through a microphone</button> or another input</p>
+    </div>
+    <div class="step" id="step2" hidden>
+      <p id="goplay"></p>
+      <button class="cta" id="ready">ready</button>
+    </div>
+    <div class="step" id="step3" hidden>
+      <p id="lead"></p>
+      <div id="mock" aria-hidden="true">
+        <p class="m-title">Choose what to share with <span id="m-site"></span></p>
+        <div id="m-panes"></div>
+        <div class="m-body">
+          <div class="m-list"><div class="m-row"><i></i><span id="m-row"></span><b class="n">1</b></div></div>
+          <div class="m-preview"><i></i></div>
+        </div>
+        <div class="m-audio-row">
+          <div class="m-audio">
+            <svg viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 7.97v8.05A4.5 4.5 0 0 0 16.5 12zM14 3.23v2.06a7 7 0 0 1 0 13.42v2.06a9 9 0 0 0 0-17.54z"/></svg>
+            <span id="m-audio"></span><i class="m-switch"></i><b class="n">2</b>
+          </div>
+        </div>
+        <div class="m-buttons"><span>Cancel</span><span class="m-share">Share with audio<b class="n">3</b></span></div>
+      </div>
+      <ol id="steps"></ol>
+      <p id="note" hidden></p>
+      <button class="cta" id="sharenow">share</button>
+      <p class="private" id="private"></p>
+      <p class="aside" id="other"><button class="link" id="switch"></button></p>
+    </div>
+    <p id="terminal">pulsr also <a class="link" href="https://github.com/1337raspberry/pulsr" target="_blank" rel="noopener">runs in a terminal</a></p>
+  </div>
+</main>
+
+<a class="link" id="appnote" target="_blank" rel="noopener" hidden>get the desktop app</a>
+<!-- In the desktop app, where it can send the picture out: the way into output mode. -->
+<button id="todesk" hidden>enter desk control mode <b>shift+O</b></button>
+
+<p id="tips">try click/drag/scrolling. press P to see more options and change the look. press R to randomize, shift+R to go back</p>
+
+<input type="file" id="picker" multiple accept="audio/*,.mp3,.m4a,.aac,.flac,.ogg,.oga,.opus,.wav" hidden>
+
+<menu id="inputs" hidden></menu>
+
+<footer id="status" hidden>
+  <div id="transport" hidden>
+    <span id="elapsed">0:00</span>
+    <input type="range" id="seek" min="0" max="1" step="1" value="0" aria-label="position in the file">
+    <span id="length">-:--</span>
+  </div>
+  <span id="what"></span>
+  <span id="hint" hidden></span>
+  <span id="standing" hidden></span>
+  <button class="key" id="end"><b>s</b>stop sharing</button>
+  <button class="key" id="nextpalette"><b>t</b>palette</button>
+</footer>
+
+<div id="panel" hidden>
+  <h2>diagnostics</h2>
+  <div class="row">
+    <button id="share">share system audio</button>
+  </div>
+  <div class="row">
+    <button id="mic">microphone</button>
+    <button id="tone">test signal</button>
+    <label><input type="checkbox" id="audible"> audible</label>
+  </div>
+  <div class="row">
+    <button id="dropvideo">stop video track</button>
+    <button id="measure">measure delay</button>
+    <button id="stop">stop</button>
+    <button id="copy">copy report</button>
+  </div>
+  <div id="meter"><div id="level"></div></div>
+  <pre id="stats"></pre>
+  <pre id="log"></pre>
+</div>
+<script type="module" src="/src/main.js"></script>
+</body>
+</html>

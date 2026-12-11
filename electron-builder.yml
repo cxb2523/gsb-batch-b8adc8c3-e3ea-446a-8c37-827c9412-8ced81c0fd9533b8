@@ -1,0 +1,96 @@
+# How the desktop app is packaged: `npm run desktop:pack` builds the page, then wraps it
+# and the files of `desktop` for the system it runs on. The installers land in `release`.
+
+appId: app.pulsrviz.pulsr
+productName: pulsr
+copyright: Copyright © 2026 1337raspberry
+icon: desktop/icon.png
+artifactName: pulsr-${version}-${os}-${arch}.${ext}
+
+directories:
+  output: release
+
+# The binding that sends the picture over Syphon or Spout is N-API and comes built for each
+# system: there is nothing to rebuild.
+npmRebuild: false
+
+# The page is already bundled into `dist`, so none of its libraries are packed again. The
+# one exception is the Syphon and Spout binding, which the app's own process loads, with
+# the one library it needs. npm installs its package for the system it runs on alone, so
+# each system's installer is built on that system.
+files:
+  - dist/**
+  - desktop/adapter.js
+  - desktop/main.js
+  - desktop/mode.js
+  - desktop/osc.js
+  - desktop/output.js
+  - desktop/paint.js
+  - desktop/preload.cjs
+  - desktop/sizes.js
+  - desktop/takes.js
+  - desktop/updates.js
+  - package.json
+  - "!node_modules/**"
+  - node_modules/@napolab/**
+  - node_modules/neverthrow/**
+
+# A native module and the framework it links to cannot be loaded from inside an asar.
+asarUnpack:
+  - "**/@napolab/**"
+# Puts back the framework's symbolic links, which npm does not keep, before the Mac app is
+# signed, and puts the C++ runtime the binding needs beside it in the Windows app.
+afterPack: scripts/after-pack.cjs
+
+# The licences of the code the app carries from others, opened from the Help menu.
+extraResources:
+  - from: desktop/notices
+    to: notices
+
+mac:
+  category: public.app-category.music
+  # For Apple silicon alone. npm installs only the Syphon binding's package for the machine
+  # it runs on, so this has to be built on an Apple silicon Mac.
+  target:
+    - target: dmg
+      arch: arm64
+  # Signed ad hoc: the signature names nobody, so macOS asks before the first run.
+  identity: "-"
+  hardenedRuntime: false
+  extendInfo:
+    # Without these macOS hands the app silence instead of asking.
+    NSAudioCaptureUsageDescription: pulsr draws the sound this computer plays. Nothing is recorded or sent anywhere.
+    NSMicrophoneUsageDescription: pulsr draws the sound of the input you choose. Nothing is recorded or sent anywhere.
+
+win:
+  target:
+    - target: nsis
+      arch: x64
+
+nsis:
+  # Asks Windows to run the app on the high-performance graphics adapter, where there are two.
+  include: scripts/installer.nsh
+
+# A .deb for Debian, Ubuntu and their relatives and an .rpm for Fedora, openSUSE and theirs,
+# each for Intel and for ARM machines. They install like any other package, and the .deb
+# sets up what Ubuntu needs before it lets the app's sandbox run. Building the .rpm needs
+# `rpmbuild` on the machine doing it.
+linux:
+  category: AudioVideo
+  # One picture per size, in the sizes a Linux desktop's icon theme looks for.
+  icon: desktop/icons
+  # The command is `pulsrgui`, since plain `pulsr` is the terminal program.
+  executableName: pulsrgui
+  # Names the menu entry after the app, so the desktop ties the open window to it.
+  syncDesktopName: true
+  target:
+    - target: deb
+      arch: [x64, arm64]
+    - target: rpm
+      arch: [x64, arm64]
+
+deb:
+  packageName: pulsrgui
+
+rpm:
+  packageName: pulsrgui

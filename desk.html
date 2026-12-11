@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pulsr desk</title>
+<link rel="stylesheet" href="/src/desk/desk.css">
+</head>
+<body>
+<!-- The desk's regions, as a mixing desk's strips: the picture going out and two columns
+     beside it along the top; the bank and the settings in four columns along the bottom;
+     the notices along the foot. -->
+<main id="desk">
+  <section id="preview" aria-label="the picture going out">
+    <canvas id="preview-picture" width="960" height="540"></canvas>
+    <p id="preview-tag">out: waiting for the app</p>
+    <div id="standing" role="alert" hidden>
+      <p id="standing-text"></p>
+      <button id="restart">restart output</button>
+    </div>
+  </section>
+
+  <div id="sound-column" class="column">
+    <section id="sound" aria-labelledby="sound-title">
+      <h2 id="sound-title">sound</h2>
+      <div id="sources" class="row">
+        <button id="source-system" data-route="system" aria-pressed="false">this computer</button>
+        <button id="source-files" data-route="files" aria-pressed="false">open files</button>
+        <button id="source-mic" data-route="mic" aria-pressed="false">mic / line in</button>
+        <button id="source-test" data-route="test" aria-pressed="false">test signal</button>
+      </div>
+      <label id="input-row" class="row" hidden>input <select id="input-list"></select></label>
+      <p id="files-again" class="aside" hidden>Files played before a switch of mode need picking again here.</p>
+      <div id="meter" aria-hidden="true"><i id="meter-level"></i></div>
+      <div class="row">
+        <button id="file-back" hidden>◀◀ back</button>
+        <button id="start-stop">listen</button>
+        <button id="file-next" hidden>next ▶▶</button>
+      </div>
+      <div id="seek-row" hidden>
+        <span id="seek-at">0:00</span>
+        <input type="range" id="seek-bar" min="0" max="1" step="any" value="0" aria-label="where the file is">
+        <span id="seek-length">-:--</span>
+      </div>
+      <input type="file" id="file-picker" multiple accept="audio/*,.mp3,.m4a,.aac,.flac,.ogg,.oga,.opus,.wav" hidden>
+    </section>
+
+    <section id="output" aria-labelledby="output-title">
+      <h2 id="output-title">output</h2>
+      <p id="output-name">waiting for the app</p>
+      <p id="output-graphics" class="aside" hidden></p>
+      <label class="row" id="adapter-row" title="the graphics adapter Windows runs pulsr on. changing it restarts pulsr" hidden>draw on <select id="adapter">
+        <option value="2">high performance</option>
+        <option value="1">power saving</option>
+        <option value="0">windows decides</option>
+      </select></label>
+      <p id="adapter-hint" class="aside" hidden></p>
+      <label class="row">size <select id="output-size"></select></label>
+      <label class="row">projector <select id="projector" disabled><option value="">off</option></select> <span id="projector-rate"></span></label>
+      <p id="projector-none" class="aside" hidden></p>
+      <div class="row"><button id="to-single">back to the single window</button></div>
+    </section>
+  </div>
+
+  <div id="show-column" class="column" aria-label="show, auto and control">
+    <section id="show" aria-labelledby="show-title">
+      <h2 id="show-title">show</h2>
+      <div class="row">
+        <button id="show-roll" title="a random look. R">random</button>
+        <button id="show-back" title="back one look. shift+R">back</button>
+        <button id="show-blackout" aria-pressed="false" title="fades the picture to black and back. X">blackout</button>
+        <button id="show-freeze" aria-pressed="false" title="holds the picture still, and lets it go. Z">freeze</button>
+        <button id="show-auto" aria-pressed="false" title="auto on and off. A">auto</button>
+      </div>
+      <div class="row">
+        <button id="show-tap" aria-pressed="false" title="tap the tempo: from the second tap, beats keep the taps’ pace. M">tap</button>
+        <button id="show-tap-off" title="back to the beat in the music. shift+M">beat from the music</button>
+        <span id="show-tempo" class="aside">beat from the music</span>
+      </div>
+    </section>
+
+    <section id="auto" aria-labelledby="auto-title">
+      <h2 id="auto-title">auto</h2>
+      <label class="row" title="changes the look by itself: to a random one, or to the bank’s next slot. the A key turns it on and off">auto <select id="auto-mode"></select></label>
+      <label class="row" title="how long each look stays">every <input type="number" id="auto-every"></label>
+      <label class="row" title="seconds, or beats as pulsr hears them (kicks, mostly) or as they are tapped with M. nothing is counted in silence">counted in <select id="auto-unit"></select></label>
+      <div id="locks" class="ticks"></div>
+    </section>
+
+    <section id="control" aria-labelledby="control-title">
+      <h2 id="control-title">control</h2>
+      <div class="row">
+        <button id="midi-connect" title="listens to a midi controller: its pads put on the bank’s slots, and anything else can be tied below">connect midi</button>
+      </div>
+      <p id="midi-heard" class="aside">midi: not connected</p>
+      <label class="row" title="what to tie a pad, a key or a knob to: pick it here, press learn, then move the control">tie <select id="midi-tie"></select></label>
+      <div class="row">
+        <button id="midi-learn" title="the next pad, key or knob you move is tied to what is picked above">learn</button>
+        <button id="midi-forget" title="unties every control from what is picked above">forget</button>
+      </div>
+      <div class="row">
+        <label title="listens for osc messages from a control surface or other software on this network, such as /pulsr/roll or /pulsr/slot 3"><input type="checkbox" id="osc-on"> osc in</label>
+        <label title="the port to listen on: set whatever sends to the same one">port <input type="number" id="osc-port" min="1024" max="65535" step="1"></label>
+      </div>
+      <p id="osc-heard" class="aside">osc: off</p>
+      <p id="osc-where" class="aside"></p>
+      <div class="row">
+        <button id="control-list" title="every key, what a controller does untied, and every osc address">control list</button>
+        <button id="diagnostics-button" aria-pressed="false" title="what the output page is doing, and its log. D">diagnostics</button>
+      </div>
+      <div id="diagnostics" hidden>
+        <pre id="diagnostics-stats"></pre>
+        <pre id="diagnostics-log"></pre>
+      </div>
+    </section>
+  </div>
+
+  <div id="bank-column" class="column" aria-label="bank">
+    <section id="bank" aria-labelledby="bank-title">
+      <h2 id="bank-title">bank</h2>
+      <div id="pad-pages" class="row" role="group" aria-label="bank pages"></div>
+      <div id="pads"></div>
+      <div class="row">
+        <button id="keep-new" title="keeps the current look in the first empty slot">keep as new</button>
+        <button id="empty-slot" disabled>empty this slot</button>
+        <button id="export-bank" title="saves the whole bank as a file, to keep or to open in another pulsr">export</button>
+        <button id="import-bank" title="adds the looks from a bank file to this bank">import</button>
+      </div>
+      <input type="file" id="bank-picker" accept=".json,application/json" hidden>
+    </section>
+  </div>
+  <div id="look-column" class="column settings" aria-labelledby="look-title" tabindex="-1">
+    <h2 id="look-title">the look</h2>
+    <div id="look-pane"></div>
+  </div>
+  <div id="motion-column" class="column settings" aria-labelledby="motion-title">
+    <h2 id="motion-title">music and motion</h2>
+    <div id="motion-pane"></div>
+  </div>
+  <div id="camera-column" class="column settings" aria-labelledby="camera-title">
+    <h2 id="camera-title">shape and camera</h2>
+    <div id="camera-pane"></div>
+  </div>
+
+  <p id="notices" role="status"></p>
+</main>
+<script type="module" src="/src/desk/index.js"></script>
+</body>
+</html>

@@ -1,0 +1,9 @@
+Microsoft Visual C++ runtime (msvcp140.dll, vcruntime140.dll, vcruntime140_1.dll)
+https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files
+
+Copyright (c) Microsoft Corporation. All rights reserved.
+
+These libraries are in the Windows app alone, beside the Spout binding, which needs them.
+They are Microsoft's, unchanged, and are passed on under the terms for distributable code
+in the Microsoft Visual Studio licence:
+https://visualstudio.microsoft.com/license-terms/

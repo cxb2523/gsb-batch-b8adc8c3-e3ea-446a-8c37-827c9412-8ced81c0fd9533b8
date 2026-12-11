@@ -1,0 +1,8 @@
+# Text files are checked out with LF line endings on every system. Some tests read source
+# files as text, and a Windows checkout with CRLF endings would otherwise fail them.
+* text=auto eol=lf
+
+# Binary files that Git should never treat as text.
+*.bin binary
+*.png binary
+*.ico binary
