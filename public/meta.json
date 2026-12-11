@@ -1,0 +1,65 @@
+{
+  "schema": "https://cordon.chaxus.com/meta.json",
+  "name": "Cordon",
+  "tagline": "A free first-person shooter in your browser",
+  "description": "Free, open-source browser first-person shooter with three rainy-harbour missions, five procedural weapons, and zero asset downloads. Built on a hand-written WebGPU renderer.",
+  "url": "https://cordon.chaxus.com/",
+  "repository": "https://github.com/chaxus/cordon",
+  "license": "MIT",
+  "author": {
+    "name": "chaxus",
+    "url": "https://chaxus.com/",
+    "github": "https://github.com/chaxus"
+  },
+  "runtime": {
+    "renderer": "WebGPU",
+    "offlinePwa": true,
+    "proceduralAssets": true,
+    "controls": ["keyboard-mouse", "gamepad", "touch"]
+  },
+  "locales": ["en", "zh-CN", "ja", "es", "pt", "ko", "de", "fa"],
+  "levels": [
+    {
+      "id": "railyard",
+      "name": "North Spur",
+      "order": 1,
+      "summary": "Retrieve the gate keycard and hold the gate panel while it charges."
+    },
+    {
+      "id": "office",
+      "name": "North Basin",
+      "order": 2,
+      "summary": "Shut down three signal beacons across the harbour office compound."
+    },
+    {
+      "id": "berth4",
+      "name": "Pier 9",
+      "order": 3,
+      "summary": "Cut two power feeds, destroy the signal mast cores, and escape to the boat against the clock."
+    }
+  ],
+  "weapons": [
+    { "slot": 1, "id": "tr4", "shortName": "TR-4", "weaponClass": "rifle" },
+    { "slot": 2, "id": "vx9", "shortName": "VX-9", "weaponClass": "smg" },
+    { "slot": 3, "id": "m87", "shortName": "M87", "weaponClass": "shotgun" },
+    { "slot": 4, "id": "p12", "shortName": "P12", "weaponClass": "pistol" },
+    { "slot": 5, "id": "awm", "shortName": "KR-338", "weaponClass": "sniper" }
+  ],
+  "queryParams": {
+    "level": "railyard | office | berth4",
+    "lang": "en | zh-CN | ja | es | pt | ko | de | fa",
+    "daily": "YYYY-MM-DD",
+    "q": "low | medium | high | ultra",
+    "noaudio": "1",
+    "dynres": "0",
+    "shadercheck": "1"
+  },
+  "links": {
+    "llms": "https://cordon.chaxus.com/llms.txt",
+    "llmsFull": "https://cordon.chaxus.com/llms-full.txt",
+    "sitemap": "https://cordon.chaxus.com/sitemap.xml",
+    "manifest": "https://cordon.chaxus.com/manifest.webmanifest",
+    "agentsMd": "https://github.com/chaxus/cordon/blob/main/AGENTS.md",
+    "changelogs": "https://github.com/chaxus/cordon/tree/main/changelogs"
+  }
+}

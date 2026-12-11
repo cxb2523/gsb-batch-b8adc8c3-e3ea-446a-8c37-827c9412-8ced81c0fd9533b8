@@ -1,0 +1,13 @@
+@import './fonts.css';
+@import 'ranui/style';
+@import 'ranui/fonts';
+@import './engine/styles/game.css';
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: #0a0a0b;
+  color: #ededef;
+}

@@ -1,0 +1,56 @@
+{
+  "name": "cordon",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Cordon — a WebGPU first-person shooter for the browser",
+  "homepage": "https://cordon.chaxus.com",
+  "author": {
+    "name": "chaxus",
+    "url": "https://chaxus.com/"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/chaxus/cordon.git"
+  },
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "check": "pnpm fmt:check && pnpm lint && pnpm typecheck && pnpm test",
+    "check:wgsl": "vitest run src/engine/gpu/wgsl-validate.test.ts",
+    "test:e2e": "playwright test",
+    "bench": "node scripts/bench.mjs",
+    "bench:passes": "node scripts/pass-costs.mjs",
+    "lint": "oxlint --deny-warnings src e2e scripts build",
+    "fmt": "oxfmt .",
+    "fmt:check": "oxfmt --check .",
+    "preview": "vite preview --host 127.0.0.1 --port 4173",
+    "deploy": "pnpm build && wrangler pages deploy dist --project-name=cordon --branch=main"
+  },
+  "dependencies": {
+    "@alixex/ranview": "^0.2.4",
+    "ranui": "1.0.0",
+    "ranuts": "^0.5.7"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "@webgpu/types": "^0.1.74",
+    "oxfmt": "0.79.0",
+    "oxlint": "^1.95.0",
+    "ranlexer": "^0.1.0",
+    "three-oracle": "npm:three@0.180.0",
+    "typescript": "^5.9.3",
+    "vite": "^7.1.12",
+    "vitest": "^3.2.7",
+    "wesl": "^0.7.31",
+    "wesl-plugin": "^0.6.81",
+    "wgslender": "^1.6.0",
+    "wrangler": "^4.166.0"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "packageManager": "pnpm@11.6.0"
+}

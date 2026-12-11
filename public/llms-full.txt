@@ -1,0 +1,90 @@
+# Cordon — Full Reference for LLMs and Agents
+
+> Cordon is a free, open-source (MIT) first-person shooter that runs directly in the browser on a hand-written WebGPU renderer. Every 3D mesh, PBR material, sound effect, and adaptive music layer is generated procedurally in-page — zero external texture, model, or audio downloads.
+
+- Live URL: https://cordon.chaxus.com/
+- Repository: https://github.com/chaxus/cordon
+- License: MIT
+- Author: chaxus (https://chaxus.com/, https://github.com/chaxus)
+- Summary file: https://cordon.chaxus.com/llms.txt
+- Machine-readable JSON manifest: https://cordon.chaxus.com/meta.json
+
+## Quick Facts
+
+| Attribute | Value |
+| --- | --- |
+| Genre | Single-player tactical first-person shooter (FPS) |
+| Price | Free, open source (MIT) |
+| Platform | Web browser with WebGPU (Chrome, Edge, Safari, Firefox) |
+| Asset pipeline | 100% procedural in-page (meshes, textures, SFX, dynamic music) |
+| Offline support | Yes — Service Worker precaches engine chunks; installable as a PWA |
+| Input methods | Keyboard + mouse (rebindable), standard gamepad, mobile touch (landscape & portrait) |
+| Languages (8) | `en`, `zh-CN`, `ja`, `es`, `pt`, `ko`, `de`, `fa` (shared `ran-locale` across `*.chaxus.com`) |
+
+## Missions (3)
+
+Missions are played sequentially or selected directly via Settings → Map or `?level=<id>`:
+
+1. **North Spur (`railyard`)** — Default starting map. Retrieve the gate keycard in the rainy freight railyard, hold the gate panel while it charges against incoming waves, and advance through the exit.
+2. **North Basin (`office`)** — Harbour office compound. Locate and shut down three active signal beacons while managing rooftop spotters and ground lurchers.
+3. **Pier 9 (`berth4`)** — Final harbour berth. Cut two power feeds, destroy the signal mast cores, and extract to the waiting boat against the countdown timer.
+
+### Modes & Replayability
+
+- **Daily Run (`?daily=YYYY-MM-DD`)**: Deterministic seeded daily challenge with shared mutations and personal best tracking.
+- **Mutations & Challenges**: Optional gameplay modifier cards and unlockable loadout upgrades (grenade launcher, EMP, extended mag, med pouch, grip).
+- **Grading**: End-of-run scoring across time, stealth, accuracy, and damage (tiers D through S).
+
+## Weapons (5)
+
+All five firearms are built procedurally with shared 3-bone GPU-skinned arm IK, 4-pose support-hand morphing, staged reload checkpoints, and synthesized gunfire:
+
+| Slot | ID | Short Name | Class | Pattern / Role |
+| --- | --- | --- | --- | --- |
+| 1 | `tr4` | TR-4 | `rifle` | AK-pattern select-fire assault rifle (auto / semi) |
+| 2 | `vx9` | VX-9 | `smg` | MP5-pattern close-quarters submachine gun |
+| 3 | `m87` | M87 | `shotgun` | Pump-action shotgun with interruptible shell-by-shell tube reload |
+| 4 | `p12` | P12 | `pistol` | Glock-pattern quick-draw sidearm |
+| 5 | `awm` | KR-338 | `sniper` | AWM-pattern bolt-action sniper rifle with magnified scope |
+
+## Controls
+
+- **Keyboard & mouse**: `W A S D` move, Mouse look, `LMB` fire, `RMB` aim down sights, `R` reload, `E` use / interact / pick up, `Space` jump, `Shift` sprint, `C` crouch, `F` melee, `1`–`5` or mouse wheel switch weapons, `Q` quick-switch last weapon, `B` fire mode, `G` grenade launcher, `X` EMP, `Esc` pause. All primary keys are rebindable in Settings.
+- **Gamepad**: Standard dual-stick layout (`Y` interact, D-pad right/down switch weapons).
+- **Touch**: Left thumb virtual stick, right thumb look, on-screen fire/aim/reload/jump/use controls, tappable weapon strip.
+- **Accessibility**: High contrast mode, reduced motion, aim assist toggle (off by default), radio voice modes (`signal` / `voice` / `off`).
+
+## URL Parameters (for Players & Agents)
+
+| Parameter | Values / Example | Effect |
+| --- | --- | --- |
+| `level` | `railyard`, `office`, `berth4` | Boot directly into a specific mission |
+| `lang` | `en`, `zh-CN`, `ja`, `es`, `pt`, `ko`, `de`, `fa` | Override UI language |
+| `daily` | `YYYY-MM-DD` | Start the seeded daily run for that UTC date |
+| `q` | `low`, `medium`, `high`, `ultra` | Force graphics quality preset |
+| `noaudio` | `1` | Mute audio engine |
+| `dynres` | `0` | Disable dynamic resolution scaling |
+| `shadercheck` | `1` | Compile and verify every WGSL shader module at boot (used by E2E CI) |
+
+## Runtime Hooks (for Testing & Browser Agents)
+
+- `window.__stats()`: returns frame timing and renderer statistics.
+- `window.__G`: live game context (state, player, weapon, level, audio, hud).
+- Stable UI action selectors: title/pause/debrief buttons expose `data-act` attributes (`deploy`, `daily`, `resume`, `restart`, `retry`, `redeploy`, `next-level`, `settings`, `controls`, `locale`).
+
+## Architecture & Engineering Docs
+
+- Hand-written WebGPU renderer under `src/engine/gpu/` with WGSL shaders in `src/engine/gpu/wgsl/`.
+- Zero runtime dependency on `three` (self-contained r180-compatible math/scene shim under `src/engine/math/`).
+- Clean layered architecture: `gpu/` consumes only packed `RenderList` data from `render/extract.ts`; `world/` never imports `systems/`.
+- Coding agent guide: https://github.com/chaxus/cordon/blob/main/AGENTS.md
+- Exhaustive engineering changelogs: https://github.com/chaxus/cordon/tree/main/changelogs
+- Architecture & performance docs: https://github.com/chaxus/cordon/tree/main/docs
+
+## Frequently Asked Questions
+
+- **What is Cordon?** A free, open-source browser first-person shooter with three harbour missions and five procedural weapons at https://cordon.chaxus.com/.
+- **Does Cordon require any download or install?** No. Everything (geometry, textures, audio, music) is generated in-page.
+- **Can I play Cordon offline?** Yes. A Service Worker caches the build for instant repeat visits and offline PWA play.
+- **What browser do I need?** A recent Chrome, Edge, Safari, or Firefox build with WebGPU enabled.
+- **Where is the source code?** https://github.com/chaxus/cordon (MIT License).

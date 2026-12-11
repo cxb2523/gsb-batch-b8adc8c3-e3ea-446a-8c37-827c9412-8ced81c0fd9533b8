@@ -1,0 +1,4 @@
+# WESL (WebGPU Enhanced Shading Language) configuration for modular WGSL + DCE
+edition = "2026_pre"
+root = "src/engine/gpu/wgsl"
+include = ["src/engine/gpu/wgsl/**/*.w[eg]sl"]

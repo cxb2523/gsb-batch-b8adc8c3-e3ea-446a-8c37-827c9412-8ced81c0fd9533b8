@@ -1,0 +1,12 @@
+Cordon (https://github.com/chaxus/cordon)
+
+A first-person shooter for the browser, rendered with a hand-written WebGPU
+pipeline. Live at https://cordon.chaxus.com.
+
+The MIT licence in LICENSE covers this repository's own work.
+
+UI dependencies come from the ran monorepo (https://github.com/chaxus/ran):
+ranui, ranuts, and @alixex/ranview (packages/ranview).
+
+Fonts and bundled npm packages are listed with their licences in the built
+site's /licenses.txt (fonts: src/assets/fonts/OFL.txt).

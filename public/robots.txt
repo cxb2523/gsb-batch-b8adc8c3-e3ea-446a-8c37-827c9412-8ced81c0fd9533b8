@@ -1,0 +1,20 @@
+# cordon.chaxus.com: open to search engines and AI search/research crawlers alike, so people and agents can find the game, its docs, and its source.
+User-agent: *
+Allow: /
+
+User-agent: OAI-SearchBot
+Allow: /
+
+User-agent: GPTBot
+Allow: /
+
+User-agent: ClaudeBot
+Allow: /
+
+User-agent: PerplexityBot
+Allow: /
+
+User-agent: Google-Extended
+Allow: /
+
+Sitemap: https://cordon.chaxus.com/sitemap.xml

@@ -1,0 +1,10 @@
+allowBuilds:
+  esbuild: true
+  workerd: true
+
+minimumReleaseAgeExclude:
+  - '@cloudflare/workers-utils@0.56.0'
+  - miniflare@5.20261119.0-beta
+  - wrangler@4.166.0
+  - ranui@1.0.0
+  - ranlexer@0.1.0
