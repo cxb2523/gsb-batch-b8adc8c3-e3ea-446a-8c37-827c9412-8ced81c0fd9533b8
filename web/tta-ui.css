@@ -1,0 +1,195 @@
+@font-face { font-family: "Toon Display"; src: url("_ui/ToonDisplay.ttf") format("truetype"); font-weight: 100 900; font-style: normal; font-display: swap; }
+/* Toontown: Anywhere (web): All sizes are in points times --sc, the page scale. */
+:root {
+  --sc: 1;
+  --mf: "Toon Display", "Marker Felt", "MarkerFelt-Wide", "Chalkboard SE", "Comic Sans MS", "Segoe Print", system-ui, sans-serif;
+  --sat: env(safe-area-inset-top, 0px);
+  --sab: env(safe-area-inset-bottom, 0px);
+  --sal: env(safe-area-inset-left, 0px);
+  --sar: env(safe-area-inset-right, 0px);
+}
+html, body, #tta, #tta * { touch-action: manipulation; }   /* no double-tap zoom */
+html, body, canvas.emscripten { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }   /* holding a mouse button on the game must not select the page */
+input, textarea { -webkit-user-select: text; user-select: text; }
+html, body { margin: 0; padding: 0; height: 100%; background: #489cf0; overflow: hidden; overscroll-behavior: none; }
+#transfer, #infobox, #crt, #dlg, #pyconsole, #html, #box { display: none !important; }
+canvas.emscripten { touch-action: none; position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; margin: 0 !important; z-index: 5 !important; }
+@supports (height: 100dvh) { canvas.emscripten { width: 100dvw !important; height: 100dvh !important; } }
+canvas.emscripten { height: var(--fh, 100dvh) !important; }   /* the page sets --fh: a Home Screen tablet is drawn to its screen's full height */   /* the visible area, not the one with the browser bars hidden (Android Chrome, Safari tabs) */
+#canvas3d { display: none !important; }
+
+#tta { position: fixed; inset: 0; z-index: 100; pointer-events: none; font-family: var(--mf); user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+#tta * { box-sizing: border-box; }
+#tta .abs { position: absolute; }
+#tta .hidden { display: none !important; }
+#tta .on { pointer-events: auto; }
+
+/* ---- backdrop ---- */
+#tta-bg { position: absolute; inset: 0; background: linear-gradient(#6bbcff, #1a4dcc); pointer-events: none; }
+#tta-bg img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+#tta-bg .dot { position: absolute; border-radius: 50%; background: rgba(255,255,255,.07); }
+#tta-title { position: absolute; left: 0; right: 0; top: 16%; text-align: center; font-weight: 700; font-size: calc(84px * var(--sc)); color: #ffd926;
+  text-shadow: 0 5px 0 rgba(0,0,0,.5); white-space: nowrap; transform-origin: center; }
+#tta-title small { display: block; font-weight: 400; font-size: calc(28px * var(--sc)); color: rgba(255,255,255,.9); text-shadow: none; margin-top: 4px; }
+#tta-logo { position: absolute; left: 50%; transform: translateX(-50%); pointer-events: none; }
+
+/* ---- loading ---- */
+#tta-bar { position: absolute; left: 50%; transform: translateX(-50%); height: calc(18px * 3.2); border-radius: 6px; overflow: hidden; background: rgba(0,0,0,.25); }
+#tta-bar i { display: block; height: 100%; width: 0; background: #ffd926; }
+#tta-status { position: absolute; left: 0; right: 0; text-align: center; font-weight: 700; font-size: calc(26px * var(--sc)); color: #fff; }
+#tta-detail { position: absolute; left: 0; right: 0; text-align: center; font: 500 calc(16px * var(--sc)) system-ui, sans-serif; color: rgba(255,255,255,.75); }
+#tta-error { position: absolute; left: 40px; right: 40px; top: 30%; height: 36%; overflow: auto; background: rgba(0,0,0,.45); color: #ffd9d9; border-radius: 12px;
+  font: 12px ui-monospace, Menlo, monospace; padding: 12px; white-space: pre-wrap; }
+#tta-spin { position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; margin: -22px 0 0 -22px; border: 5px solid rgba(255,255,255,.3); border-top-color: #fff; border-radius: 50%; animation: ttrspin 0.9s linear infinite; }
+@keyframes ttrspin { to { transform: rotate(360deg); } }
+
+/* ---- sign in ---- */
+.tta-field { position: absolute; left: 50%; transform: translateX(-50%); background: rgba(255,255,255,.92); border-radius: 14px; border: 3px solid #1f4da6;
+  font: 700 calc(24px * var(--sc)) var(--mf); color: #1a3373; text-align: center; outline: none; padding: 0 10px; height: calc(44px * var(--sc)); -webkit-appearance: none; }
+.tta-field::placeholder { color: #808080; font-weight: 700; }
+.tta-btn { position: absolute; border-radius: 18px; border: 4px solid #8c520d; background: #ffd926; color: #733805; font: 700 calc(30px * var(--sc)) var(--mf); text-align: center; padding: 0; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.tta-btn:disabled { opacity: .6; }
+.tta-pill { position: absolute; border-radius: 12px; border: 2px solid rgba(255,255,255,.9); color: #fff; font: 700 calc(13px * var(--sc)) var(--mf); cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 0 8px; -webkit-tap-highlight-color: transparent; }
+.tta-pill img { height: 62%; width: auto; }
+.tta-pill.light { background: rgba(255,255,255,.85); color: #1a3380; border-color: #1f4da6; }
+.tta-link { position: absolute; font: 700 calc(14px * var(--sc)) system-ui, sans-serif; color: #14338c; text-align: center; background: none; border: 0; cursor: pointer; display: flex; align-items: center; justify-content: center; }
+#tta-msg { position: absolute; left: 40px; right: 40px; text-align: center; font-weight: 700; font-size: calc(17px * var(--sc)); color: #1a408c; }
+#tta-msg.bad { color: #d91a1a; }
+#tta-credit { line-height: 1.2; position: absolute; left: 20px; right: 20px; text-align: center; font: 600 calc(11px * var(--sc)) system-ui, sans-serif; color: rgba(20,51,115,.9); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#tta-legal { position: absolute; left: 8px; right: 8px; text-align: center; font: 600 min(calc(10px * var(--sc)), 2.3vw) system-ui, sans-serif; color: rgba(20,51,115,.9); line-height: 1.2; white-space: nowrap; overflow: hidden; }
+#tta-legal a { color: inherit; text-decoration: underline; }
+
+/* ---- cards (server choice, recovery) ---- */
+#tta-cardwrap { position: absolute; inset: 0; overflow-y: auto; pointer-events: auto; -webkit-overflow-scrolling: touch; }
+.tta-card { position: relative; margin: 0 auto; background: rgba(255,255,255,.95); border: 4px solid #1f4da6; border-radius: 22px; color: #1a3373; }
+.tta-card .t { position: absolute; left: 0; right: 0; text-align: center; font-weight: 700; }
+.tta-card .s { position: absolute; left: 0; right: 0; text-align: center; font: 600 12px system-ui, sans-serif; }
+.tta-card .tta-field { transform: none; border-radius: 14px; font: 600 calc(17px * var(--sc)) system-ui, sans-serif; }
+.tta-card .tta-btn { border-radius: 16px; border-width: 3px; }
+.tta-card .tta-pill { border-radius: 16px; border: 3px solid #1f4da6; }
+.tta-card .tta-pill.gray { background: #ebebeb; color: #1a3380; border-width: 2px; }
+.tta-card .tta-pill.blue { background: #59a6ff; color: #fff; }
+
+/* ---- in-game controls ---- */
+#tta-hud .pad { position: absolute; touch-action: none; pointer-events: auto; border-radius: 50%; border: 3px solid rgba(255,255,255,.6); color: #fff; display: flex; align-items: center; justify-content: center;
+  font-family: var(--mf); font-weight: 700; -webkit-tap-highlight-color: transparent; }
+#tta-hud .pad.down { opacity: .7; }
+#tta-joy { background: rgba(255,255,255,.14); border-color: rgba(255,255,255,.45) !important; }
+#tta-knob { position: absolute; border-radius: 50%; background: rgba(255,209,51,.85); border: 3px solid rgba(0,0,0,.35); pointer-events: none; }
+#tta-jump { background: rgba(64,153,255,.55); font-size: 20px; }
+#tta-cam, #tta-act, #tta-padl, #tta-padr { background: rgba(242,140,38,.6); }
+#tta-fps { position: absolute; text-align: center; font: 700 13px system-ui, sans-serif; color: #fff; text-shadow: 0 1px 2px #000; opacity: .75; pointer-events: none; }
+#tta-exit { position: absolute; pointer-events: auto; min-width: 44px; min-height: 44px; padding: 0; border: 2px solid #fff; border-radius: 12px; background: #b52b32; box-shadow: 0 2px 4px #0006; cursor: pointer; }
+#tta-exit::before, #tta-exit::after { content: ''; position: absolute; left: 22%; top: 46%; width: 56%; height: 8%; border-radius: 2px; background: #fff; transform: rotate(45deg); }
+#tta-exit::after { transform: rotate(-45deg); }
+#tta-exit:focus-visible, #tta-exit-dialog button:focus-visible { outline: 3px solid #ffd926; outline-offset: 3px; }
+#tta-exit-dialog { pointer-events: auto; width: min(440px, calc(100% - 32px)); max-height: calc(100% - 32px); overflow: auto; padding: 24px; border: 4px solid #1f4da6; border-radius: 22px; background: #fff; color: #1a3373; font: 16px system-ui, sans-serif; text-align: center; }
+#tta-exit-dialog::backdrop { background: #0a193caa; }
+#tta-exit-dialog h2 { margin: 0 0 12px; font: 700 26px var(--mf); }
+#tta-exit-dialog p { line-height: 1.5; }
+#tta-exit-dialog button { display: block; width: 100%; min-height: 44px; margin-top: 12px; border: 2px solid #1f4da6; border-radius: 12px; background: #eaf4ff; color: #1a3373; font: 700 16px system-ui, sans-serif; cursor: pointer; }
+#tta-exit-dialog button.leave { background: #b52b32; border-color: #8a1c22; color: #fff; }
+#tta-tasks { background: rgba(60,170,90,.6); }
+#tta-tasks.on { background: rgba(60,170,90,.95); border-color: #fff; }
+#tta-gags { background: rgba(220,70,50,.6); }
+#tta-gags.on { background: rgba(220,70,50,.95); border-color: #fff; }
+#tta-sprint { background: rgba(45,49,84,.65) center/cover no-repeat; opacity: .85; font-size: 13px; }
+#tta-sprint.on { opacity: 1; border-color: #ffd133; box-shadow: 0 0 14px rgba(255,209,51,.85); }
+
+/* touch feel on the sign-in screen */
+.tta-field { -webkit-user-select: text; user-select: text; touch-action: manipulation; -webkit-touch-callout: default; caret-color: #1f4da6; }
+.tta-btn, .tta-pill, .tta-link { touch-action: manipulation; }
+#tta-logo { transition: opacity .25s ease; }
+
+/* turn-your-phone prompt */
+#tta-rotate { position: fixed; inset: 0; z-index: 300; pointer-events: auto; background: linear-gradient(#6bbcff, #1a4dcc); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 28px; }
+#tta-rotate .tx { font: 700 26px var(--mf); color: #fff; text-align: center; padding: 0 30px; text-shadow: 0 3px 0 rgba(0,0,0,.35); }
+#tta-rotate .ph { width: 64px; height: 108px; border: 6px solid #ffd926; border-radius: 14px; box-shadow: 0 4px 0 rgba(0,0,0,.35); animation: ttrturn 2.2s ease-in-out infinite; }
+@keyframes ttrturn { 0%, 15% { transform: rotate(0deg); } 55%, 100% { transform: rotate(90deg); } }
+
+html, body { position: fixed; width: 100%; height: 100%; overflow: hidden; }
+
+/* typed chat: invisible keyboard input (the game's own box shows the text) */
+#tta-textin { position: fixed; left: 0; top: 0; width: 2px; height: 2px; opacity: 0; font-size: 16px; border: 0; padding: 0; pointer-events: none; }
+
+/* add-to-home-screen instructions (normal iPhone/iPad browser tab): same look as the turn-your-phone screen */
+#tta-install { position: fixed; inset: 0; z-index: 400; pointer-events: auto; overflow-y: auto; -webkit-overflow-scrolling: touch;
+  background: linear-gradient(#6bbcff, #1a4dcc); display: flex;
+  padding: max(16px, var(--sat)) max(16px, var(--sar)) max(16px, var(--sab)) max(16px, var(--sal)); }
+#tta-install .box { margin: auto; display: flex; flex-direction: column; align-items: center; gap: 16px; max-width: 640px; text-align: center; }
+#tta-install .ic { width: 52px; height: 52px; border: 6px solid #ffd926; border-radius: 14px; box-shadow: 0 4px 0 rgba(0,0,0,.35); color: #ffd926; display: flex; align-items: center; justify-content: center; }
+#tta-install .h { font: 700 26px var(--mf); color: #fff; text-shadow: 0 3px 0 rgba(0,0,0,.35); }
+#tta-install ol { list-style: none; margin: 0; padding: 0; text-align: left; display: flex; flex-direction: column; gap: 10px; }
+#tta-install li { display: flex; gap: 12px; align-items: center; font: 700 19px var(--mf); color: #fff; text-shadow: 0 2px 0 rgba(0,0,0,.35); }
+#tta-install li i { flex: none; width: 32px; height: 32px; border-radius: 50%; background: #ffd926; color: #733805; text-shadow: none; font-style: normal; display: flex; align-items: center; justify-content: center; font-size: 18px; box-shadow: 0 3px 0 rgba(0,0,0,.35); }
+#tta-install .shr { vertical-align: middle; color: #ffd926; margin: 0 2px; }
+#tta-install .go { font: 700 16px var(--mf); color: rgba(255,255,255,.9); background: none; border: 0; text-decoration: underline; padding: 8px; cursor: pointer; text-shadow: 0 2px 0 rgba(0,0,0,.35); }
+
+
+/* Open Toontown loader: the headline font is a thin small-caps face, so make it bigger and give the letters a solid fill with a blue outline */
+#tta-title { font-size: calc(56px * var(--sc)); -webkit-text-stroke: calc(5px * var(--sc)) #1c3f9c; paint-order: stroke fill; }
+#tta-title small { font-size: calc(46px * var(--sc)); color: #fff; -webkit-text-stroke: calc(6px * var(--sc)) #1c3f9c; paint-order: stroke fill; margin-top: calc(6px * var(--sc)); }
+#tta-status { font-size: calc(34px * var(--sc)); -webkit-text-stroke: calc(5px * var(--sc)) #1c3f9c; paint-order: stroke fill; }
+#tta-detail { text-shadow: 0 1px 3px rgba(20,51,115,.7); color: rgba(255,255,255,.92); }
+
+/* the same cloud-sky picture the loading screen uses, behind the turn-your-phone and add-to-home-screen screens */
+#tta-rotate, #tta-install { background: #2f86e8 url(_ui/sky.jpg) center / cover no-repeat; }
+#tta-install .box { padding: 22px 18px; border-radius: 28px; background: rgba(20, 70, 190, .45); box-shadow: 0 6px 0 rgba(10, 40, 120, .3), inset 0 0 0 3px rgba(255,255,255,.35); }
+
+/* iPhone: let the full-screen pages reach under the bottom toolbar instead of stopping above it */
+@supports (height: 100lvh) {
+  html, body { height: 100lvh; }
+  #tta-rotate, #tta-install { inset: auto; top: 0; left: 0; width: 100%; height: 100lvh; }
+}
+
+/* ---- display settings ---- */
+#tta-set { position: absolute; inset: 0; z-index: 20; pointer-events: auto; background: rgba(10,25,60,.55); display: flex; align-items: center; justify-content: center; overflow-y: auto;
+  padding: max(12px, var(--sat)) max(12px, var(--sar)) max(12px, var(--sab)) max(12px, var(--sal)); }
+#tta-set .card { width: min(100%, 520px); margin: auto; background: rgba(255,255,255,.97); border: 4px solid #1f4da6; border-radius: 22px; color: #1a3373; padding: 14px 18px 18px; font-family: system-ui, sans-serif; }
+#tta-set h2 { margin: 0 0 6px; text-align: center; font: 700 26px var(--mf); }
+#tta-set .sec { margin: 14px 0 0; font: 700 15px var(--mf); text-transform: uppercase; letter-spacing: .08em; color: #1f4da6; }
+#tta-set .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid rgba(31,77,166,.2); flex-wrap: wrap; }
+#tta-set .lbl { font-weight: 700; font-size: 16px; min-width: 150px; flex: 1; }
+#tta-set .lbl small { display: block; font-weight: 500; font-size: 12px; opacity: .7; margin-top: 2px; }
+#tta-set .seg { display: flex; gap: 6px; flex-wrap: wrap; }
+#tta-set .seg button { font: 700 14px system-ui, sans-serif; padding: 9px 12px; border-radius: 12px; border: 2px solid #1f4da6; background: #fff; color: #1a3380; min-height: 40px; touch-action: manipulation; }
+#tta-set .seg button.sel { background: #59a6ff; color: #fff; }
+#tta-set .note { font-size: 12px; color: #a33; padding: 2px 0; }
+#tta-set .tip { font-size: 13px; text-align: center; opacity: .8; padding: 0 0 8px; }
+#tta-set .seg button.wait { background: #ffd926; border-color: #8c520d; color: #733805; }
+#tta-set .act { display: block; width: 100%; margin-top: 10px; min-height: 44px; border-radius: 14px; border: 3px solid #8c520d; background: #ffd926; color: #733805; font: 700 18px var(--mf); touch-action: manipulation; }
+#tta-set .act.done { background: #59a6ff; border-color: #1f4da6; color: #fff; }
+.tta-gear { position: absolute; border-radius: 50%; border: 2px solid rgba(255,255,255,.6); background: rgba(0,0,0,.25); color: #fff; font-size: 18px; line-height: 1; padding: 0; opacity: .75; touch-action: manipulation; }
+.tta-kbpill { position: absolute; left: 50%; bottom: calc(18% + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); z-index: 30; pointer-events: auto; min-height: 44px; padding: 0 22px; border-radius: 22px; border: 3px solid #8c520d; background: #ffd926; color: #733805; font: 700 18px var(--mf); touch-action: manipulation; box-shadow: 0 2px 8px rgba(0,0,0,.35); }
+#tta-set .row.slide { flex-direction: column; align-items: stretch; }
+#tta-set .sl { display: flex; align-items: center; gap: 10px; font: 700 13px var(--mf, system-ui); color: #1f4da6; }
+#tta-set .sl input[type=range] { flex: 1; min-width: 0; accent-color: #1f4da6; }
+
+/* install screen in the website's look */
+#tta-install .box { gap: 14px; width: 100%; max-width: 520px; padding: 20px 20px 18px; border-radius: 22px; background: rgba(255,255,255,.95);
+  border: 4px solid #1f4da6; box-shadow: none; }
+#tta-install .ic { width: 48px; height: 48px; border: 4px solid #8c520d; background: #ffd926; color: #733805; border-radius: 14px; box-shadow: 0 4px 0 rgba(0,0,0,.3); }
+#tta-install .h { font: 700 1.5rem/1.15 var(--mf); color: #1f4da6; text-shadow: none; text-wrap: balance; }
+#tta-install li { font: 400 17px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: #1a3373; text-shadow: none; }
+#tta-install li b { font-weight: 700; }
+#tta-install li i { box-shadow: 0 3px 0 rgba(0,0,0,.25); }
+#tta-install .shr { color: #1f4da6; }
+#tta-install .go { font: 700 1.15rem var(--mf); color: #733805; background: #ffd926; border: 3px solid #8c520d; border-radius: 14px; text-decoration: none;
+  padding: 6px 20px; box-shadow: 0 4px 0 rgba(0,0,0,.3); text-shadow: none; }
+#tta-install .go:active { transform: translateY(2px); box-shadow: 0 2px 0 rgba(0,0,0,.3); }
+
+/* install screen: centred in the visible area */
+#tta-install li i { font-family: var(--mf); font-weight: 700; }
+@supports (height: 100svh) {
+  /* the page reaches under the toolbar (100lvh); lift the card by the toolbar's height so it sits in the middle of what can be seen */
+  #tta-install { padding-bottom: calc(max(16px, var(--sab)) + (100lvh - 100svh)); }
+}
+
+/* turn-your-phone screen in the website's look */
+#tta-rotate .box { display: flex; flex-direction: column; align-items: center; gap: 18px; width: calc(100% - 32px); max-width: 420px; padding: 26px 20px 24px;
+  border-radius: 22px; background: rgba(255,255,255,.95); border: 4px solid #1f4da6; }
+#tta-rotate .ph { width: 56px; height: 96px; border: 5px solid #8c520d; background: #ffd926; border-radius: 14px; box-shadow: 0 4px 0 rgba(0,0,0,.3); }
+#tta-rotate .tx { font: 700 1.5rem/1.15 var(--mf); color: #1f4da6; text-shadow: none; padding: 0; text-wrap: balance; }
+@supports (height: 100svh) {
+  #tta-rotate { padding-bottom: calc(100lvh - 100svh); }
+}
