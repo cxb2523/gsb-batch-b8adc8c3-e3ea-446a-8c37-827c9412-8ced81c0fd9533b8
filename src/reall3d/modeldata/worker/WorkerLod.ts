@@ -47,6 +47,14 @@ import {
 import { DefaultLodCacheFileCount, DefaultLodMaxRenderCount } from '../../utils/DefaultValues';
 
 const BlankingTimeOfLargeScene = isMobile ? 300 : 200;
+/** 单个分块下载失败后的最大重试次数，超过后标记为 Invalid 不再请求 */
+const MaxDownloadRetryCount = 5;
+/** 首次重试延迟基数（毫秒），按指数退避翻倍 */
+const RetryBaseDelay = 2000;
+/** 相机静止时仍定期唤醒一次，处理退避重试等后台任务（毫秒） */
+const IdleWakeInterval = 1000;
+/** LOD 描述文件首次加载失败后的重试延迟（毫秒） */
+const LodJsonRetryDelay = 3000;
 let disposed = false;
 const worker: Worker = self as any;
 
@@ -59,7 +67,6 @@ const fetchingSet = new Set<string>();
 const memCachedFileSet = new Set<SplatFile>();
 let maxMemCacheFileCount = 0;
 let doingCheckDownload = false;
-let isDownloadAllDone = false;
 let totalDownloadedCount = 0;
 let isFullCache = false;
 
@@ -83,6 +90,11 @@ let maxLayer = 10; // 初始化，会被自动更正
 let sortType = SortTypes.Radial2;
 
 const fifoFileSet: Set<string>[] = [new Set(), new Set(), new Set()];
+
+// 相机运动检测：静止时跳过无意义的可见性重算与重建
+let lastCameraPos: Vector3 = null;
+let lastViewProj: Matrix4 = null;
+let lastWakeTime = 0;
 
 export interface QueueItem {
     fileKey?: string;
@@ -118,7 +130,7 @@ function onWkA01SetTextureSize(wkJson: string) {
 }
 
 function onWkA01Refresh(wkViewProjection: number[], wkCameraPosition: number[]) {
-    if (!splatTiles) return;
+    if (disposed || !splatTiles) return;
     mergeLod(new Matrix4().fromArray(wkViewProjection), new Vector3().fromArray(wkCameraPosition));
 }
 
@@ -135,18 +147,41 @@ function onWkA01CalcTargetLayer(fileKey: string) {
     }
 
     // 堆积起来待异步妥当处理
-    new Promise<number>(resolve => calcLayerQueue.add({ fileKey, resolve })).then(layer => postWkA10TargetLayer(fileKey, layer));
+    const file = splatTiles.files[fileKey];
+    new Promise<number>(resolve => {
+        // 队列满时 add 返回 false：复位 targetLayer 并立即结束本次请求，
+        // 让主线下一轮重新发起，避免永久挂起或遗留悬空 Promise
+        if (calcLayerQueue.isFull()) {
+            file.targetLayer = -9;
+            return resolve(undefined);
+        }
+        calcLayerQueue.add({ fileKey, resolve });
+    }).then(layer => layer !== undefined && postWkA10TargetLayer(fileKey, layer));
 }
 
 function onWkA01FetchNG(fileKey: string) {
     const splatFile = splatTiles.files[fileKey];
-    splatFile.lastTime = Date.now() + 10000; // 允许10秒后重试
-    splatFile.status = DataStatus.None;
+    fetchingSet.delete(fileKey);
+
+    const retryCount = (splatFile.retryCount || 0) + 1;
+    splatFile.retryCount = retryCount;
     splatFile.textureReady = false;
     splatFile.downloadCount = 0;
     splatFile.downloadData = null;
     splatFile.xyz = null;
-    fetchingSet.delete(fileKey);
+
+    if (retryCount > MaxDownloadRetryCount) {
+        // 重试达到上限，标记为无效，避免永久卡住或无节制请求
+        splatFile.status = DataStatus.Invalid;
+        splatFile.lastTime = 0;
+        todoSplatFileSet.delete(splatFile);
+        return;
+    }
+
+    // 指数退避：2s、4s、8s ... 上限30s，延迟到期后才可再次排队下载
+    const backoff = Math.min(RetryBaseDelay * 2 ** (retryCount - 1), 30000);
+    splatFile.status = DataStatus.None;
+    splatFile.lastTime = Date.now() + backoff;
 }
 
 function onWkA01DblActive(index: number) {
@@ -173,18 +208,76 @@ function findReplaceableSplatFile(): SplatFile {
 
 async function mergeLod(viewProjMatrix: Matrix4, cameraPosition: Vector3) {
     if (disposed || mergeDoing) return;
+
+    // 相机静止且无待处理脏数据时，跳过无意义的可见性重算与重建；
+    // 但定期唤醒一次，保证退避重试、回收等后台任务仍能推进，相机恢复移动时立即跟上
+    const now = Date.now();
+    const hasCameraMotion = checkCameraMotion(viewProjMatrix, cameraPosition);
+    if (!hasCameraMotion && now - lastWakeTime < IdleWakeInterval && !hasPendingWork()) return;
+    lastWakeTime = now;
+
     mergeDoing = true;
+    try {
+        checkDownload();
+        await sleep();
 
-    checkDownload();
-    await sleep();
+        if (sceneMeta.useGpuCache) {
+            await mergeLodGpuCache(viewProjMatrix, cameraPosition);
+        } else {
+            await mergeLodMemoryCache(viewProjMatrix, cameraPosition);
+        }
+    } catch (e) {
+        // 异常时绝不能让 mergeDoing 卡住，否则分块 LOD 将永久停止更新
+        console.error('mergeLod error:', e);
+    } finally {
+        mergeDoing = false;
+    }
+}
 
-    if (sceneMeta.useGpuCache) {
-        await mergeLodGpuCache(viewProjMatrix, cameraPosition);
-    } else {
-        await mergeLodMemoryCache(viewProjMatrix, cameraPosition);
+function checkCameraMotion(viewProjMatrix: Matrix4, cameraPosition: Vector3): boolean {
+    if (!lastCameraPos || !lastViewProj) {
+        lastCameraPos = cameraPosition.clone();
+        lastViewProj = viewProjMatrix.clone();
+        return true;
     }
 
-    mergeDoing = false;
+    const moved = cameraPosition.distanceToSquared(lastCameraPos) > 1e-8;
+    let rotated = false;
+    if (!moved) {
+        const a = lastViewProj.elements;
+        const b = viewProjMatrix.elements;
+        for (let i = 0; i < 16; i++) {
+            if (Math.abs(a[i] - b[i]) > 1e-6) {
+                rotated = true;
+                break;
+            }
+        }
+    }
+
+    if (moved || rotated) {
+        lastCameraPos.copy(cameraPosition);
+        lastViewProj.copy(viewProjMatrix);
+        return true;
+    }
+    return false;
+}
+
+/** 是否存在需要借本次刷新推进的后台任务（下载/回收/占坑/队列消息等） */
+function hasPendingWork(): boolean {
+    return !gpuFileQueue.isEmpty() || !memFileQueue.isEmpty() || !calcLayerQueue.isEmpty() || fetchingSet.size > 0 || todoSplatFileSet.size > 0;
+}
+
+/** 按当前渲染 LOD 对应的分块文件排序，空映射安全兜底，避免排序或哈希计算时崩溃 */
+function compareNodeByLodFile(a: SplatTileNode, b: SplatTileNode): number {
+    const ma = a.lods[a.currentRenderLod];
+    const mb = b.lods[b.currentRenderLod];
+    if (!ma && !mb) return 0;
+    if (!ma) return 1;
+    if (!mb) return -1;
+    if (ma.fileKey === mb.fileKey) {
+        return ma.offset - mb.offset;
+    }
+    return ma.fileKey < mb.fileKey ? -1 : 1;
 }
 
 function setDownloadDataGpuCache(): boolean {
@@ -242,6 +335,7 @@ function setDownloadDataMemCache(): boolean {
             file.downloadData = null;
             file.xyz = null;
             file.status = DataStatus.None;
+            file.retryCount = 0; // 换出后再次需要时给予全新的重试预算
         }
     }
 
@@ -351,16 +445,12 @@ async function mergeLodGpuCache(viewProjMatrix: Matrix4, cameraPosition: Vector3
         lastLodHash = hashString(Date.now() + '');
     } else {
         const chks = reduceLeafs.filter(v => v.currentRenderLod < topLod);
-        chks.sort((a, b) => {
-            if (a.lods[a.currentRenderLod].fileKey === b.lods[b.currentRenderLod].fileKey) {
-                return a.lods[a.currentRenderLod].offset - b.lods[b.currentRenderLod].offset;
-            }
-            return a.lods[a.currentRenderLod].fileKey < b.lods[b.currentRenderLod].fileKey ? -1 : 1;
-        });
+        chks.sort(compareNodeByLodFile);
         await sleep();
         let chkKey = '';
         for (let node of chks) {
             let oMapping = node.lods[node.currentRenderLod];
+            if (!oMapping) continue;
             chkKey += `${oMapping.fileKey},${oMapping.offset};`;
         }
         const lodHash = hashString(chkKey);
@@ -385,6 +475,8 @@ async function mergeLodGpuCache(viewProjMatrix: Matrix4, cameraPosition: Vector3
             if (!tileMapping) continue;
 
             const file = splatTiles.files[tileMapping.fileKey];
+            // 数据可能刚好被换出或尚未就绪：跳过该块，避免访问空数据崩溃或写入错误层级
+            if (!file || !file.textureReady || !file.xyz || !file.downloadCount) continue;
             file.lastTime = Math.max(Date.now(), file.lastTime);
             xyz.set(file.xyz.subarray(tileMapping.offset * 3, (tileMapping.offset + tileMapping.count) * 3), mergeDataCount * 3);
             mergeDataCount += tileMapping.count;
@@ -400,12 +492,14 @@ async function mergeLodGpuCache(viewProjMatrix: Matrix4, cameraPosition: Vector3
 
     if (environmentCount) {
         const file = splatTiles.environment as SplatFile;
-        xyz.set(file.xyz.subarray(0, environmentCount * 3), mergeDataCount * 3);
-        mergeDataCount += environmentCount;
-        for (let i = file.offset, max = file.offset + environmentCount; i < max; ++i) {
-            xyzIndex[n++] = file.offset + i;
+        if (file?.textureReady && file.xyz && file.downloadCount) {
+            xyz.set(file.xyz.subarray(0, environmentCount * 3), mergeDataCount * 3);
+            mergeDataCount += environmentCount;
+            for (let i = file.offset, max = file.offset + environmentCount; i < max; ++i) {
+                xyzIndex[n++] = file.offset + i;
+            }
+            mergeFileSet.add(file.fileKey);
         }
-        mergeFileSet.add(file.fileKey);
     }
     // if (watermarkCount) {
     //     mergeSplatData.set(splatModel.watermarkData.subarray(0, watermarkCount * 32), mergeDataCount * 32);
@@ -559,16 +653,12 @@ async function mergeLodMemoryCache(viewProjMatrix: Matrix4, cameraPosition: Vect
         lastLodHash = hashString(Date.now() + '');
     } else {
         const chks = reduceLeafs.filter(v => v.currentRenderLod < topLod);
-        chks.sort((a, b) => {
-            if (a.lods[a.currentRenderLod].fileKey === b.lods[b.currentRenderLod].fileKey) {
-                return a.lods[a.currentRenderLod].offset - b.lods[b.currentRenderLod].offset;
-            }
-            return a.lods[a.currentRenderLod].fileKey < b.lods[b.currentRenderLod].fileKey ? -1 : 1;
-        });
+        chks.sort(compareNodeByLodFile);
         await sleep();
         let chkKey = '';
         for (let node of chks) {
             let oMapping = node.lods[node.currentRenderLod];
+            if (!oMapping) continue;
             chkKey += `${oMapping.fileKey},${oMapping.offset};`;
         }
         const lodHash = hashString(chkKey);
@@ -596,6 +686,8 @@ async function mergeLodMemoryCache(viewProjMatrix: Matrix4, cameraPosition: Vect
             fileKeySet.add(tileMapping.fileKey);
 
             const file = splatTiles.files[tileMapping.fileKey];
+            // 数据可能刚好被换出或尚未就绪：跳过该块，避免访问空数据崩溃
+            if (!file || !file.downloadCount || !file.downloadData || !file.xyz) continue;
             file.lastTime = Math.max(Date.now(), file.lastTime);
             mergeSplatData.set(file.downloadData.subarray(tileMapping.offset * 32, (tileMapping.offset + tileMapping.count) * 32), mergeDataCount * 32);
             xyz.set(file.xyz.subarray(tileMapping.offset * 3, (tileMapping.offset + tileMapping.count) * 3), mergeDataCount * 3);
@@ -608,9 +700,11 @@ async function mergeLodMemoryCache(viewProjMatrix: Matrix4, cameraPosition: Vect
 
     if (environmentCount) {
         const file = splatTiles.environment as SplatFile;
-        mergeSplatData.set(file.downloadData.subarray(0, environmentCount * 32), mergeDataCount * 32);
-        xyz.set(file.xyz.subarray(0, environmentCount * 3), mergeDataCount * 3);
-        mergeDataCount += environmentCount;
+        if (file?.downloadCount && file.downloadData && file.xyz) {
+            mergeSplatData.set(file.downloadData.subarray(0, environmentCount * 32), mergeDataCount * 32);
+            xyz.set(file.xyz.subarray(0, environmentCount * 3), mergeDataCount * 3);
+            mergeDataCount += environmentCount;
+        }
     }
     // if (watermarkCount) {
     //     mergeSplatData.set(splatModel.watermarkData.subarray(0, watermarkCount * 32), mergeDataCount * 32);
@@ -784,11 +878,25 @@ function fnCalcRequireLodLevel(leafNode: SplatTileNode, cameraPosition: Vector3)
 async function onWkA01Init(wkJson: string) {
     sceneMeta = JSON.parse(wkJson);
     maxMemCacheFileCount = (isMobile ? sceneMeta.mobileLodCacheFileCount : sceneMeta.pcLodCacheFileCount) || DefaultLodCacheFileCount;
-    sceneMeta.url.endsWith('.lod.json') ? await downloadAndParseLodJson(sceneMeta.url) : await downloadAndParseLodMetaJson(sceneMeta.url);
+    await loadLodDescriptorWithRetry(sceneMeta.url);
+    if (disposed) return;
     if (!sceneMeta.useGpuCache) {
         isFullCache = maxMemCacheFileCount >= splatTiles.lodTargetsFileCount;
     }
     checkDownload();
+}
+
+/** LOD 描述文件加载，失败后按固定延迟重试，直到成功或 Worker 被销毁 */
+async function loadLodDescriptorWithRetry(lodJsonUrl: string) {
+    while (!disposed) {
+        if (lodJsonUrl.endsWith('.lod.json')) {
+            await downloadAndParseLodJson(lodJsonUrl);
+        } else {
+            await downloadAndParseLodMetaJson(lodJsonUrl);
+        }
+        if (disposed || splatTiles) return;
+        await sleep(LodJsonRetryDelay);
+    }
 }
 
 async function downloadAndParseLodMetaJson(lodMetaJsonUrl: string) {
@@ -1012,7 +1120,7 @@ function getLodDistances(splatTiles: SplatTiles): number[] {
 }
 
 function checkTopLodDownloadStatus() {
-    if (splatTiles.topLodReady) return;
+    // 每轮重新评估：顶层分块可能在后续漫游中被换出或重试，不能一次性置位后永久保持
     let ready = true;
     let cnt = 0;
     const topLod = getTopLod();
@@ -1021,70 +1129,75 @@ function checkTopLodDownloadStatus() {
         if (file.lod === topLod) {
             if (sceneMeta.useGpuCache ? file.textureReady : file.downloadCount) {
                 cnt++;
+            } else if (file.status === DataStatus.Invalid) {
+                // 已判定无效的分块不再阻塞首屏，其余分块就绪后即可开始渲染
+                continue;
             } else {
                 ready = false;
             }
         }
     }
-    splatTiles.topLodReady = ready || cnt >= 4;
+    if (ready || cnt >= 4) splatTiles.topLodReady = true;
 }
 
 async function checkDownload() {
     const fetchingCnt = fetchingSet.size;
-    if (doingCheckDownload || isDownloadAllDone || fetchingCnt >= MaxDownloadCount) return; // 正忙、或已全部下载、或已下载受限
+    if (doingCheckDownload || fetchingCnt >= MaxDownloadCount) return; // 正忙、或已达下载并发限制
     doingCheckDownload = true;
 
-    checkTopLodDownloadStatus();
+    try {
+        checkTopLodDownloadStatus();
 
-    // 遍历检查
-    let unfinishedCnt = 0;
-    let lod0Files: SplatFile[] = [];
-    if ((splatTiles?.environment as SplatFile)?.url) {
-        const status = (splatTiles.environment as SplatFile).status;
-        status < DataStatus.FetchDone && unfinishedCnt++;
-        !status && lod0Files.push(splatTiles.environment as SplatFile);
-    }
-    const topLod = getTopLod();
-    for (let file of Object.values(splatTiles.files)) {
-        if (!file.status) {
-            file.lod === topLod && lod0Files.length < MaxDownloadCount && lod0Files.push(file);
+        // 每轮动态评估待下载分块：分块可能在漫游中被换出后重新需要下载，
+        // 不能用一次性标志位永久短路，否则被换出的数据再也取不回来（画面空洞/长期粗糙）
+        let lod0Files: SplatFile[] = [];
+        if ((splatTiles?.environment as SplatFile)?.url) {
+            const envFile = splatTiles.environment as SplatFile;
+            // 仅下载初始就绪（status=None）且退避已到期的环境分块；Invalid/Fetching/FetchDone 都不会进入
+            if (envFile.status === DataStatus.None && Date.now() > envFile.lastTime) {
+                lod0Files.push(envFile);
+            }
         }
-        file.status < DataStatus.FetchDone && unfinishedCnt++;
-    }
-    isDownloadAllDone = unfinishedCnt <= 0;
+        const topLod = getTopLod();
+        for (let file of Object.values(splatTiles.files)) {
+            if (file.status === DataStatus.Invalid) continue; // 达到重试上限的无效分块不再请求
+            if (!file.status && Date.now() > file.lastTime) {
+                file.lod === topLod && lod0Files.length < MaxDownloadCount && lod0Files.push(file);
+            }
+        }
 
-    // 顶层级优先下载
-    for (let splatFile of lod0Files) {
-        splatFile.downloadCount = 0;
-        splatFile.lastTime = Date.now() * 2; // 确保环境及顶层常驻
-        postDownloadSplatFile(splatFile);
-    }
-    if (lod0Files.length) {
+        // 顶层级优先下载
+        for (let splatFile of lod0Files) {
+            splatFile.downloadCount = 0;
+            splatFile.lastTime = Date.now() * 2; // 确保环境及顶层常驻
+            postDownloadSplatFile(splatFile);
+        }
+        if (lod0Files.length) {
+            return; // 可能内含调色板，让优先下载完
+        }
+
+        // 调整优先顺序
+        const allsets = [...todoSplatFileSet];
+        const alldone = allsets.filter(v => v.status == DataStatus.FetchDone); // 已完成的
+        const alltodos = allsets.filter(v => !v.status && Date.now() > v.lastTime); // 仅处理退避到期、待下载的
+        alltodos.sort((a, b) => a.currentDistance - b.currentDistance); // 从近到远排序
+        const todos = alltodos.slice(0, Math.min(MaxDownloadCount - fetchingCnt, alltodos.length)); // 截取近处限制数内节点
+
+        // 待下载
+        for (let splatFile of todos) {
+            splatFile.downloadCount = 0;
+            splatFile.lastTime = Date.now();
+            postDownloadSplatFile(splatFile);
+        }
+
+        if (isFullCache) {
+            for (let file of alldone) todoSplatFileSet.delete(file);
+        } else {
+            todoSplatFileSet.clear();
+        }
+    } finally {
         doingCheckDownload = false;
-        return; // 可能内含调色板，让优先下载完
     }
-
-    // 调整优先顺序
-    const allsets = [...todoSplatFileSet];
-    const alldone = allsets.filter(v => v.status == DataStatus.FetchDone); // 仅处理待下载的
-    const alltodos = allsets.filter(v => !v.status); // 仅处理待下载的
-    alltodos.sort((a, b) => a.currentDistance - b.currentDistance); // 从近到远排序
-    const todos = alltodos.slice(0, Math.min(MaxDownloadCount - fetchingCnt, alltodos.length)); // 截取近处限制数内节点
-
-    // 待下载
-    for (let splatFile of todos) {
-        splatFile.downloadCount = 0;
-        splatFile.lastTime = Date.now();
-        postDownloadSplatFile(splatFile);
-    }
-
-    if (isFullCache) {
-        for (let file of alldone) todoSplatFileSet.delete(file);
-    } else {
-        todoSplatFileSet.clear();
-    }
-
-    doingCheckDownload = false;
 }
 
 function todoDownloadLod(splatFile: SplatFile) {
@@ -1101,14 +1214,17 @@ function postDownloadSplatFile(splatFile: SplatFile) {
 }
 
 function postSplatTilesReady() {
+    if (disposed) return;
     worker.postMessage({ [WkA10SplatTilesReady]: true, [WkJson]: JSON.stringify(splatTiles) });
 }
 
 function postInformation(obj: any) {
+    if (disposed) return;
     worker.postMessage({ [WkA10Information]: true, [WkJson]: JSON.stringify(obj) });
 }
 
 function postWkA10BoundBox(minmax: number[]) {
+    if (disposed) return;
     worker.postMessage({ [WkA10BoundBox]: true, [WkBox]: minmax });
 }
 
@@ -1130,10 +1246,12 @@ function postUpdateTextureMemCache(texture: SplatTexdata) {
 }
 
 function postWkA10TargetLayer(fileKey: string, targetLayer: number) {
+    if (disposed) return;
     worker.postMessage({ [WkA10ReturnLayer]: true, [WkFileKey]: fileKey, [WkLayer]: targetLayer });
 }
 
 function postWkA10Recycle(oldFile: SplatFile) {
+    if (disposed) return;
     const { fileKey, offset, downloadCount, xyz } = oldFile;
     worker.postMessage({ [WkA10Recycle]: true, [WkFileKey]: fileKey, [WkOffset]: offset, [WkDownloadCount]: downloadCount, [WkXyz]: xyz }, [xyz.buffer]);
 }
@@ -1147,6 +1265,7 @@ function calcAllWkA10TargetLayer(): boolean {
             break;
         }
         todo = calcLayerQueue.get();
+        if (!todo) break;
 
         // 回收数据
         postWkA10Recycle(oldFile);
@@ -1156,8 +1275,10 @@ function calcAllWkA10TargetLayer(): boolean {
         oldFile.textureReady = false;
         oldFile.downloadCount = 0;
         oldFile.xyz = null;
+        oldFile.targetLayer = -9; // 已让出坑位，复位层级，避免被误认为仍占用该层
         oldFile.lastTime = Date.now() + 5000; // 指定时间后才能再次下载
         oldFile.status = DataStatus.None;
+        oldFile.retryCount = 0; // 换出后再次需要时给予全新的重试预算
 
         // 替换占坑
         const fileKey = todo.fileKey;
@@ -1213,7 +1334,12 @@ worker.onmessage = (e: any) => {
         // 回收
         mergeDataCache.push(new Uint8Array(data[WkTexData].buffer));
     } else if (data[WkA01Dispose]) {
-        // 销毁
+        // 销毁：停止后续一切下载、合并与上传，并释放挂起的占坑请求
         disposed = true;
+        while (!calcLayerQueue.isEmpty()) {
+            calcLayerQueue.get()?.resolve?.(undefined);
+        }
+        todoSplatFileSet.clear();
+        fetchingSet.clear();
     }
 };

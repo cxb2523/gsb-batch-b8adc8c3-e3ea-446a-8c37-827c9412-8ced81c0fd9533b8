@@ -78,6 +78,9 @@ export interface SplatFile {
     currentDistance?: number;
 
     targetLayer?: number;
+
+    /** 下载失败后的重试次数（达到上限后标记为 Invalid，不再请求） */
+    retryCount?: number;
 }
 
 export interface SplatTileNode {

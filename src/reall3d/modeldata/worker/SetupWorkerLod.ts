@@ -133,11 +133,18 @@ export function setupWorkerLod(events: Events) {
         return { totalCount, lodTargetsTotalCount, lodTargetsFileCount, maxFileSplatCount };
     });
 
-    on(WorkerUpdateParams, async () => worker.postMessage({ [WkA01UpdateParams]: true, [WkSortType]: fire(GetSortType) }), true);
+    on(
+        WorkerUpdateParams,
+        async () => {
+            if (disposed) return;
+            worker.postMessage({ [WkA01UpdateParams]: true, [WkSortType]: fire(GetSortType) });
+        },
+        true,
+    );
 
     let lastIndex = -1;
     on(OnUploadDblIndexDone, (index: number) => {
-        if (lastIndex === index) return;
+        if (disposed || lastIndex === index) return;
         lastIndex = index;
 
         if (fire(IsBigSceneMode) && !(fire(GetMeta) as MetaData).useGpuCache) {
@@ -164,9 +171,10 @@ export function setupWorkerLod(events: Events) {
     }
 
     function onWkA10Download(fileKey: string) {
-        if (oSetFileKey.has(fileKey)) return;
+        if (disposed || oSetFileKey.has(fileKey)) return;
 
         const splatFile = splatTiles.files[fileKey];
+        if (!splatFile) return;
         splatFile.textureReady = false;
         splatFile.downloadCount = 0;
         splatFile.status = DataStatus.WaitFetch;
@@ -220,54 +228,62 @@ export function setupWorkerLod(events: Events) {
     }
 
     function onWkA10ReturnLayer(fileKey: string, targetLayer: number) {
+        if (disposed) return;
         const splatFile = splatTiles.files[fileKey];
-        splatFile.targetLayer = targetLayer;
+        if (splatFile) splatFile.targetLayer = targetLayer;
     }
 
     function onWkA10BoundBox(wkBox: number[]) {
+        if (disposed) return;
         fire(SplatUpdateBoundBox, ...wkBox);
     }
 
     function onWkA10Recycle(fileKey: string, offset: number, downloadCount: number, xyz: Float32Array) {
+        if (disposed) return;
         const dataTexture: DataArrayTexture = fire(GetDataArrayTexture);
+        if (!dataTexture?.image?.data) return; // 已释放，不能再回写
         const downloadData = new Uint8Array(dataTexture.image.data.buffer).slice(offset * 32, (offset + downloadCount) * 32);
         recycleMap.set(fileKey, { fileKey, downloadCount, xyz, downloadData, lastTime: Date.now() });
     }
 
     async function processDownload() {
-        oSetFileKey.forEach(async fileKey => {
+        if (disposed) return;
+        const fileKeys = [...oSetFileKey];
+        for (const fileKey of fileKeys) {
+            if (disposed) return;
             const splatFile = splatTiles.files[fileKey];
-            if (splatFile.status === DataStatus.WaitFetch) {
-                if (recycleMap.has(fileKey)) {
-                    // 尝试从缓存恢复取数据
-                    const tmpFile = recycleMap.get(fileKey);
-                    recycleMap.delete(fileKey);
+            if (!splatFile || splatFile.status !== DataStatus.WaitFetch) continue;
 
-                    splatFile.downloadData = tmpFile.downloadData;
-                    splatFile.xyz = tmpFile.xyz;
-                    splatFile.downloadCount = tmpFile.downloadCount;
-                    splatFile.status = DataStatus.WaitFetch | DataStatus.Fetching | DataStatus.FetchDone;
+            if (recycleMap.has(fileKey)) {
+                // 尝试从缓存恢复取数据
+                const tmpFile = recycleMap.get(fileKey);
+                recycleMap.delete(fileKey);
+
+                splatFile.downloadData = tmpFile.downloadData;
+                splatFile.xyz = tmpFile.xyz;
+                splatFile.downloadCount = tmpFile.downloadCount;
+                splatFile.status = DataStatus.WaitFetch | DataStatus.Fetching | DataStatus.FetchDone;
+            } else {
+                // 下载
+                splatFile.status = DataStatus.WaitFetch | DataStatus.Fetching;
+
+                const warpModel = new SplatModel({ url: splatFile.url });
+                warpModel.abortController = new AbortController();
+                await fire(SplatDataFetcher, warpModel);
+                if (disposed) return; // 等待下载期间场景已销毁，丢弃结果不再写回
+
+                if (warpModel.status === ModelStatus.FetchDone) {
+                    // 下载成功，设定数据
+                    splatFile.downloadData = warpModel.splatData;
+                    splatFile.xyz = warpModel.xyz;
+                    splatFile.downloadCount = warpModel.downloadSplatCount;
+                    splatFile.status |= DataStatus.FetchDone;
                 } else {
-                    // 下载
-                    splatFile.status = DataStatus.WaitFetch | DataStatus.Fetching;
-
-                    const warpModel = new SplatModel({ url: splatFile.url });
-                    warpModel.abortController = new AbortController();
-                    await fire(SplatDataFetcher, warpModel);
-
-                    if (warpModel.status === ModelStatus.FetchDone) {
-                        // 下载成功，设定数据
-                        splatFile.downloadData = warpModel.splatData;
-                        splatFile.xyz = warpModel.xyz;
-                        splatFile.downloadCount = warpModel.downloadSplatCount;
-                        splatFile.status |= DataStatus.FetchDone;
-                    } else {
-                        // 下载失败
-                        splatFile.status |= DataStatus.FetchFailed;
-                    }
+                    // 下载失败
+                    splatFile.status |= DataStatus.FetchFailed;
                 }
             }
-        });
+        }
 
         // 缓存检查清理
         while (recycleMap.size > 30) {
@@ -280,7 +296,7 @@ export function setupWorkerLod(events: Events) {
     }
 
     async function processCalcTargetLayerGpuCache() {
-        if (isFullCache) return;
+        if (disposed || isFullCache) return;
         oSetFileKey.forEach(fileKey => {
             const splatFile = splatTiles.files[fileKey];
             if ((splatFile.status & DataStatus.FetchDone) > 0 && splatFile.targetLayer < -1) {
@@ -291,13 +307,15 @@ export function setupWorkerLod(events: Events) {
     }
 
     async function processUploadTextureGpuCache() {
-        if (!(fire(GetMeta) as MetaData).useGpuCache) return;
+        if (disposed || !(fire(GetMeta) as MetaData).useGpuCache) return;
         const fileKeys = [...oSetFileKey];
         for (let i = 0; i < fileKeys.length; i++) {
+            if (disposed) return;
             const fileKey = fileKeys[i];
             const splatFile = splatTiles.files[fileKey];
             if (splatFile.downloadCount && (isFullCache || splatFile.targetLayer >= 0)) {
                 await fire(SplatUploadTextureGpuCache, splatFile); // 会更新splatFile状态
+                if (disposed) return;
                 await sleep(20);
             }
         }
@@ -307,6 +325,7 @@ export function setupWorkerLod(events: Events) {
     }
 
     async function processWkA01FetchDoneGpuCache() {
+        if (disposed) return;
         const dones: string[] = [];
         oSetFileKey.forEach(fileKey => {
             const splatFile = splatTiles.files[fileKey];
@@ -319,10 +338,11 @@ export function setupWorkerLod(events: Events) {
             }
         });
         dones.forEach(fileKey => oSetFileKey.delete(fileKey));
-        !oSetFileKey.size && fire(OnFetchStop, 100);
+        !disposed && !oSetFileKey.size && fire(OnFetchStop, 100);
     }
 
     async function processWkA01FetchDoneMemCache() {
+        if (disposed) return;
         const dones: string[] = [];
         oSetFileKey.forEach(fileKey => {
             const splatFile = splatTiles.files[fileKey];
@@ -335,15 +355,17 @@ export function setupWorkerLod(events: Events) {
             }
         });
         dones.forEach(fileKey => oSetFileKey.delete(fileKey));
-        !oSetFileKey.size && fire(OnFetchStop, 100);
+        !disposed && !oSetFileKey.size && fire(OnFetchStop, 100);
     }
 
     function postWkA01Init(opts: ModelOptions, sceneMeta: MetaData) {
+        if (disposed) return;
         worker.postMessage({ [WkA01Init]: true, [WkJson]: JSON.stringify(sceneMeta), [WkSortType]: fire(GetSortType) });
         fire(TriggerWkA01Refresh);
     }
 
     function postWkA01SetTextureSize(oTexSize: any) {
+        if (disposed) return;
         isFullCache = !!oTexSize.fullCache;
         worker.postMessage({ [WkA01SetTextureSize]: true, [WkJson]: JSON.stringify(oTexSize) });
         fnResolveTextureSize();
@@ -353,20 +375,29 @@ export function setupWorkerLod(events: Events) {
     async function postWkA01Refresh() {
         if (doingRefresh || disposed) return;
         doingRefresh = true;
-        await texSizeReady;
+        try {
+            await texSizeReady;
+            if (disposed) return;
 
-        await processWkA01FetchDone();
-        await processUploadTextureGpuCache();
-        await processCalcTargetLayerGpuCache();
-        await processDownload();
+            await processWkA01FetchDone();
+            if (disposed) return;
+            await processUploadTextureGpuCache();
+            if (disposed) return;
+            await processCalcTargetLayerGpuCache();
+            if (disposed) return;
+            await processDownload();
+            if (disposed) return;
 
-        const viewProjMatrix: number[] = (fire(GetViewProjectionMatrix) as Matrix4)?.toArray();
-        const cameraPosition: number[] = (fire(GetCameraPosition) as Vector3)?.toArray();
-        worker.postMessage({ [WkA01Refresh]: true, [WkViewProjection]: viewProjMatrix, [WkCameraPosition]: cameraPosition });
-        doingRefresh = false;
+            const viewProjMatrix: number[] = (fire(GetViewProjectionMatrix) as Matrix4)?.toArray();
+            const cameraPosition: number[] = (fire(GetCameraPosition) as Vector3)?.toArray();
+            worker.postMessage({ [WkA01Refresh]: true, [WkViewProjection]: viewProjMatrix, [WkCameraPosition]: cameraPosition });
+        } finally {
+            doingRefresh = false;
+        }
     }
 
     function postWkA01FetchOkGpuCache(splatFile: SplatFile) {
+        if (disposed || !splatFile.xyz) return;
         const { fileKey, offset, xyz, downloadCount, targetLayer } = splatFile;
         splatFile.downloadData = null;
         splatFile.xyz = null;
@@ -378,6 +409,7 @@ export function setupWorkerLod(events: Events) {
     }
 
     function postWkA01FetchOkMemCache(splatFile: SplatFile) {
+        if (disposed || !splatFile.downloadData || !splatFile.xyz) return;
         const { fileKey, xyz, downloadCount, downloadData } = splatFile;
         splatFile.downloadData = null;
         splatFile.xyz = null;
@@ -389,22 +421,27 @@ export function setupWorkerLod(events: Events) {
     }
 
     function postWkA01FetchNg(fileKey: string) {
+        if (disposed) return;
         worker.postMessage({ [WkA01FetchNG]: true, [WkFileKey]: fileKey });
     }
 
     function postWkA01BackXyz(xyz: Float32Array) {
+        if (disposed) return;
         worker.postMessage({ [WkA01BackXyz]: true, [WkXyz]: xyz }, [xyz.buffer]);
     }
 
     function postWkA01BackXyzIndex(xyzIndex: Uint32Array) {
+        if (disposed) return;
         worker.postMessage({ [WkA01BackXyzIndex]: true, [WkXyzIndex]: xyzIndex }, [xyzIndex.buffer]);
     }
 
     function postWkA01CalcTargetLayer(fileKey: string) {
+        if (disposed) return;
         worker.postMessage({ [WkA01CalcTargetLayer]: true, [WkFileKey]: fileKey });
     }
 
     function postWkA01BackSplatBuffer(dataArray: Uint32Array) {
+        if (disposed) return;
         worker.postMessage({ [WkA01BackSplatBuffer]: true, [WkTexData]: dataArray }, [dataArray.buffer]);
     }
 
@@ -412,6 +449,9 @@ export function setupWorkerLod(events: Events) {
         WorkerDispose,
         () => {
             disposed = true;
+            oSetFileKey.clear();
+            recycleMap.clear();
+            mapCalcLayer.clear();
             worker.postMessage({ [WkA01Dispose]: true });
             worker.terminate();
         },

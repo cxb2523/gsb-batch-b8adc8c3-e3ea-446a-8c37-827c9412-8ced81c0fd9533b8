@@ -416,14 +416,20 @@ export function setupSplatMesh(events: Events) {
 
         let cacheDoing = false;
         on(SplatUploadTextureGpuCache, async (splatFile: SplatFile) => {
-            if (cacheDoing) return (await sleep(5)) && fire(SplatUploadTextureGpuCache, splatFile);
+            if (disposed) return;
+            if (cacheDoing) {
+                await sleep(5);
+                if (disposed) return;
+                return fire(SplatUploadTextureGpuCache, splatFile);
+            }
             cacheDoing = true;
-
-            await splatCacheManager.uploadSplatFile(splatFile);
-            splatFile.textureReady = true;
-
-            fire(NotifyViewerNeedUpdate);
-            cacheDoing = false;
+            try {
+                // uploadSplatFile 内部在成功时自行置 textureReady=true；销毁或提前返回时不会误置位
+                await splatCacheManager.uploadSplatFile(splatFile);
+                if (!disposed && splatFile.textureReady) fire(NotifyViewerNeedUpdate);
+            } finally {
+                cacheDoing = false;
+            }
         });
 
         on(SplatUpdateSh12Texture, async (datas: Uint8Array[]) => {

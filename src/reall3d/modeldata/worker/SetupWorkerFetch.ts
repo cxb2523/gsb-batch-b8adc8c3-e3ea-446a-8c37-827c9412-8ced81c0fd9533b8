@@ -36,10 +36,18 @@ export function setupWorkerFetch(events: Events) {
             return;
         }
 
-        return new Promise(fnResolve => {
+        return new Promise<void>(fnResolve => {
             mapUrlModel.set(warpModel.opts.url, warpModel);
             mapUrlFn.set(warpModel.opts.url, fnResolve);
-            worker.postMessage({ [WkA02FetcherUrl]: true, [WkUrl]: warpModel.opts.url });
+            try {
+                worker.postMessage({ [WkA02FetcherUrl]: true, [WkUrl]: warpModel.opts.url });
+            } catch (e) {
+                // Worker 可能已终止，立即失败并清理，避免调用方永久等待
+                mapUrlFn.delete(warpModel.opts.url);
+                mapUrlModel.delete(warpModel.opts.url);
+                warpModel.status = ModelStatus.FetchFailed;
+                fnResolve();
+            }
         });
     });
 
@@ -49,8 +57,20 @@ export function setupWorkerFetch(events: Events) {
         WorkerDispose,
         () => {
             disposed = true;
-            worker.postMessage({ [WkA02Dispose]: true });
+            // 终止前先通知 Worker 取消进行中的下载
+            try {
+                worker.postMessage({ [WkA02Dispose]: true });
+            } catch (e) {
+                // 忽略已终止场景
+            }
             worker.terminate();
+            // 释放所有等待中的请求，避免调用方 Promise 永久挂起或继续写回已释放数据
+            for (const model of mapUrlModel.values()) {
+                model.status = ModelStatus.FetchAborted;
+            }
+            for (const fnResolve of mapUrlFn.values()) {
+                fnResolve();
+            }
             mapUrlFn.clear();
             mapUrlModel.clear();
         },
