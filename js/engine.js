@@ -1281,13 +1281,21 @@ function stopSource(layerId, when) {
   endAt(x, begin, end);
 }
 // Takes a layer's pending source off before its start, so it never sounds; returns its record.
+// The caller may reuse the record's buffer/bpm/song for a restart (see startSource's `from`).
 function unstart(s) {
   const x = s.cur;
   s.cur = s.source = null;
-  s.tails.push(x);
   x.stopAt = ctx.currentTime;
   try { x.src.stop(); } catch (_) { /* stopped already */ }
-  x.out.disconnect(); // and off the layer, so it can't sound whatever the browser makes of that stop
+  // Callers only reach this when the fade would begin no earlier than the source's own start
+  // (stopSource's `begin <= x.startAt`), so the source has not sounded. Retire the record at
+  // once: disconnect every node and drop it from `live` and the layer's tails instead of waiting
+  // for the audio thread's `ended`. On a busy main thread (a rapid switch burst, the visuals,
+  // or a headless/fake-audio device) that event can be delivered late or after the 500 ms
+  // backstop; leaving the cancelled record counted as live is what reads as a residual voice
+  // and lets the tracked set (and the buffers it holds) grow through a long operation. The
+  // source's onended still calls gone(), which is idempotent.
+  gone(x);
   return x;
 }
 

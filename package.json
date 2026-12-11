@@ -20,6 +20,7 @@
     "dev:live": "node tools/serve-live.mjs",
     "stems": "node tools/build-stems.mjs",
     "covers": "node tools/build-covers.mjs",
+    "stress": "node tools/stress-probe.mjs",
     "deploy": "node tools/deploy.mjs"
   },
   "devDependencies": {
