@@ -5,6 +5,7 @@ import { clearPlayersState } from '../state/slices/playersSlice';
 import { clearSessionState } from '../state/slices/sessionSlice';
 import { useCallback } from 'react';
 import { tokenMotionRegistry } from '../game/movement/tokenMotionRegistry';
+import { resetTokenMovementQueue } from '../game/movement/moveQueue';
 
 export function useCleanup() {
   const dispatch = useDispatch();
@@ -14,5 +15,6 @@ export function useCleanup() {
     dispatch(clearBoardState());
     dispatch(clearSessionState());
     tokenMotionRegistry.clear();
+    resetTokenMovementQueue();
   }, [dispatch]);
 }

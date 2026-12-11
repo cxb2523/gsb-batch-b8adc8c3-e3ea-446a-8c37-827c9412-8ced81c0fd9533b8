@@ -7,6 +7,7 @@ import type { TMoveData, TPlayerColour } from '../types';
 import { useMoveAndCaptureToken } from './useMoveAndCaptureToken';
 import { useCallback } from 'react';
 import { saveState } from '../game/storage/saveState';
+import { isMoveQueueBusy } from '../game/movement/moveQueue';
 import { useUnlockAndAlignTokens } from './useUnlockAndAlignTokens';
 
 export const useHandlePostDiceRoll = () => {
@@ -25,7 +26,7 @@ export const useHandlePostDiceRoll = () => {
       if (store.getState().players.isGameEnded) return null;
 
       dispatch(activateTokens({ all: diceNumber === 6, colour, diceNumber }));
-      saveState(store.getState());
+      if (!isMoveQueueBusy()) saveState(store.getState());
       if (diceNumber === -1) {
         dispatch(deactivateAllTokens(colour));
         return { moveData: null, shouldChangeTurn: true };

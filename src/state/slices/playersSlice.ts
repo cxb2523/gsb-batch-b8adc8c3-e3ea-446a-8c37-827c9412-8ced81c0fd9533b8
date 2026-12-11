@@ -3,6 +3,7 @@ import { genLockedTokens } from '../../game/tokens/factory';
 import { ERRORS } from '../../utils/errors';
 import { TOKEN_START_COORDINATES } from '../../game/tokens/constants';
 import { getAvailableSteps, isTokenMovable } from '../../game/tokens/logic';
+import { computeTokenAlignment, getAlignmentKey } from '../../game/tokens/alignmentCore';
 import type {
   TPlayer,
   TPlayerColour,
@@ -14,7 +15,7 @@ import type {
 import type { TToken, TTokenColourAndId, TTokenAlignmentData } from '../../types';
 import { playerSequences } from '../../game/players/constants';
 
-type TPlayerState = {
+export type TPlayerState = {
   players: TPlayer[];
   currentPlayerColour: TPlayerColour;
   playerSequence: TPlayerColour[];
@@ -44,6 +45,31 @@ export function getToken(state: TPlayerState, colour: TPlayerColour, id: number)
   const token = player.tokens.find((t) => t.id === id);
   if (!token) throw new Error(ERRORS.tokenDoesNotExist(player.colour, id));
   return token;
+}
+
+function areAlignmentDataEqual(a: TTokenAlignmentData, b: TTokenAlignmentData): boolean {
+  return a.xOffset === b.xOffset && a.yOffset === b.yOffset && a.scaleFactor === b.scaleFactor;
+}
+
+/**
+ * Re-derives every token's alignment from how many tokens currently occupy its
+ * tile. This is the single source of truth for stacking layout: whenever a token
+ * enters or leaves a tile (move, unlock, capture, reaching home) the remaining
+ * tokens immediately get the spacing/size for the new count instead of keeping
+ * a stale shrunken/offset state.
+ */
+function recomputeTokenAlignment(state: TPlayerState): void {
+  const tokens = state.players.flatMap((p) => p.tokens);
+  if (tokens.length === 0) return;
+
+  const alignmentByToken = computeTokenAlignment(tokens);
+  for (const player of state.players) {
+    for (const token of player.tokens) {
+      const next = alignmentByToken.get(getAlignmentKey(token.colour, token.id));
+      if (next && !areAlignmentDataEqual(token.tokenAlignmentData, next))
+        token.tokenAlignmentData = next;
+    }
+  }
 }
 
 const reducers = {
@@ -80,6 +106,7 @@ const reducers = {
 
     token.coordinates = action.payload.newCoords;
     token.direction = action.payload.direction;
+    recomputeTokenAlignment(state);
   },
 
   changeTurn: (state: TPlayerState, action: PayloadAction<TPlayerColour>) => {
@@ -124,6 +151,7 @@ const reducers = {
     token.isLocked = false;
     token.direction = 'forward';
     token.coordinates = TOKEN_START_COORDINATES[action.payload.colour];
+    recomputeTokenAlignment(state);
   },
   lockToken: (state: TPlayerState, action: PayloadAction<TTokenColourAndId>) => {
     const token = getToken(state, action.payload.colour, action.payload.id);
@@ -132,6 +160,7 @@ const reducers = {
     token.isLocked = true;
     token.direction = 'forward';
     token.coordinates = { ...token.initialCoords };
+    recomputeTokenAlignment(state);
   },
 
   incrementNumberOfConsecutiveSix: (state: TPlayerState, action: PayloadAction<TPlayerColour>) => {
@@ -152,6 +181,8 @@ const reducers = {
     const token = getToken(state, action.payload.colour, action.payload.id);
     token.hasTokenReachedHome = true;
     token.isLocked = true;
+    token.isActive = false;
+    recomputeTokenAlignment(state);
     const player = getPlayer(state, action.payload.colour);
     const hasPlayerWon = player.tokens.every((t) => t.hasTokenReachedHome);
     if (!hasPlayerWon) return;

@@ -2,6 +2,7 @@ import { useCallback } from 'react';
 import type { TPlayerColour } from '../types';
 import { selectBestTokenForBot } from '../game/bot/selectBestTokenForBot';
 import { saveState } from '../game/storage/saveState';
+import { isMoveQueueBusy } from '../game/movement/moveQueue';
 import { type RootState } from '../state/store';
 import { useStore } from 'react-redux';
 import { useMoveAndCaptureToken } from './useMoveAndCaptureToken';
@@ -28,7 +29,7 @@ export const useExecuteBotMove = () => {
 
         if (bestToken.isLocked && !bestToken.hasTokenReachedHome && diceNumber === 6) {
           unlockAndAlignTokens({ colour, id: bestToken.id });
-          saveState(store.getState());
+          if (!isMoveQueueBusy()) saveState(store.getState());
           await sleep(500);
           return executeBotMove(colour, await rollDice(colour));
         }

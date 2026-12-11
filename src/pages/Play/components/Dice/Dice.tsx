@@ -19,6 +19,7 @@ import { useHandlePostDiceRoll } from '../../../../hooks/useHandlePostDiceRoll';
 import { useChangeTurn } from '../../../../hooks/useChangeTurn';
 import { logError } from '../../../../utils/logError';
 import { saveState } from '../../../../game/storage/saveState';
+import { isMoveQueueBusy } from '../../../../game/movement/moveQueue';
 
 type Props = {
   colour: TPlayerColour;
@@ -77,7 +78,7 @@ export default function Dice({ colour, playerName }: Props) {
     const diceNumber = await rollDice(colour);
     const res = await handlePostDiceRoll(colour, diceNumber);
     if (store.getState().players.isGameEnded) return;
-    saveState(store.getState());
+    if (!isMoveQueueBusy()) saveState(store.getState());
     if (res?.shouldChangeTurn) changeTurnFn();
   }, [isDiceDisabled, rollDice, colour, handlePostDiceRoll, store, changeTurnFn]);
 

@@ -7,8 +7,8 @@ import { retrieveSaveFromStorage } from './storage';
 import { validateStoredState } from './validator';
 import type { RootState } from '../../state/store';
 import { initialState as initialDiceState } from '../../state/slices/diceSlice';
-import { defaultTokenAlignmentData, getTokenAlignmentData } from '../tokens/alignment';
-import { tokensWithCoord } from '../tokens/logic';
+import { defaultTokenAlignmentData } from '../tokens/alignment';
+import { computeTokenAlignment, getAlignmentKey } from '../tokens/alignmentCore';
 import type { TResult } from '../../types/storage';
 
 export const retrieveState = (currentState: RootState): TResult<RootState, string> => {
@@ -63,17 +63,10 @@ export const retrieveState = (currentState: RootState): TResult<RootState, strin
   }
 
   const allTokens = newState.players.players.flatMap((p) => p.tokens);
-  const uniqueCoords = [
-    ...new Set(allTokens.map(({ coordinates }) => `${coordinates.x},${coordinates.y}`)),
-  ].map((c) => {
-    const [x, y] = c.split(',');
-    return { x: parseFloat(x), y: parseFloat(y) };
-  });
-
-  for (const coord of uniqueCoords) {
-    const tokensInCoord = tokensWithCoord(coord, newState.players.players);
-    const algData = getTokenAlignmentData(tokensInCoord.length);
-    tokensInCoord.forEach((t, i) => (t.tokenAlignmentData = algData[i]));
+  const alignmentByToken = computeTokenAlignment(allTokens);
+  for (const token of allTokens) {
+    token.tokenAlignmentData =
+      alignmentByToken.get(getAlignmentKey(token.colour, token.id)) ?? defaultTokenAlignmentData;
   }
 
   for (const colour of data.playerFinishOrder) {

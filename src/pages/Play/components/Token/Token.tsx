@@ -1,9 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  deactivateAllTokens,
-  getToken,
-  setIsAnyTokenMoving,
-} from '../../../../state/slices/playersSlice';
+import { deactivateAllTokens, getToken } from '../../../../state/slices/playersSlice';
 import { type TPlayer, type TPlayerColour, type TTokenClickData } from '../../../../types';
 import { type TToken } from '../../../../types';
 import { useDispatch, useSelector, useStore } from 'react-redux';
@@ -25,6 +21,7 @@ import { useUnlockAndAlignTokens } from '../../../../hooks/useUnlockAndAlignToke
 import { saveState } from '../../../../game/storage/saveState';
 import { animate, motion, useMotionValue } from 'framer-motion';
 import { tokenMotionRegistry } from '../../../../game/movement/tokenMotionRegistry';
+import { enqueueTokenMovement, isMoveQueueBusy } from '../../../../game/movement/moveQueue';
 import { logError } from '../../../../utils/logError';
 
 type Props = {
@@ -44,6 +41,7 @@ export default function Token({ colour, id, tokenClickData }: Props) {
   const unlockAndAlignTokens = useUnlockAndAlignTokens();
   const store = useStore<RootState>();
   const isExternallyAnimating = useRef(false);
+  const isMoveInFlight = useRef(false);
   const { numberOfConsecutiveSix, tokens: playerTokens } = useMemo(
     () => players.find((v) => v.colour === colour),
     [players, colour]
@@ -94,33 +92,45 @@ export default function Token({ colour, id, tokenClickData }: Props) {
   }, [colour, id, motionX, motionY]);
 
   const unlock = async () => {
+    // Ignore repeat activation while this token is already unlocking.
+    if (isMoveInFlight.current) return;
+    isMoveInFlight.current = true;
     try {
-      dispatch(setIsAnyTokenMoving(true));
-      unlockAndAlignTokens({ colour, id });
-      dispatch(deactivateAllTokens(colour));
-      const updatedToken = getToken(store.getState().players, colour, id);
-      const { x: targetX, y: targetY } = getPosition(
-        updatedToken.coordinates,
-        updatedToken.tokenAlignmentData
-      );
-      const entry = tokenMotionRegistry.get(getGloballyUniqueTokenId(colour, id));
-      if (!entry) return;
-      entry.setExternallyAnimating(true);
-      await entry.animateTo(targetX, targetY, {
-        duration: transitionStates.forward.durationMs / 1000,
-        ease: transitionStates.forward.timingFn,
+      await enqueueTokenMovement(dispatch, async () => {
+        unlockAndAlignTokens({ colour, id });
+        dispatch(deactivateAllTokens(colour));
+        const updatedToken = getToken(store.getState().players, colour, id);
+        const { x: targetX, y: targetY } = getPosition(
+          updatedToken.coordinates,
+          updatedToken.tokenAlignmentData
+        );
+        const entry = tokenMotionRegistry.get(getGloballyUniqueTokenId(colour, id));
+        if (!entry) return;
+        entry.setExternallyAnimating(true);
+        try {
+          await entry.animateTo(targetX, targetY, {
+            duration: transitionStates.forward.durationMs / 1000,
+            ease: transitionStates.forward.timingFn,
+          });
+        } finally {
+          entry.setExternallyAnimating(false);
+        }
       });
-      entry.setExternallyAnimating(false);
-      dispatch(setIsAnyTokenMoving(false));
-      saveState(store.getState());
+      if (!isMoveQueueBusy()) saveState(store.getState());
     } catch (e) {
       logError('Token.unlock')(e);
+    } finally {
+      isMoveInFlight.current = false;
     }
   };
 
   const executeTokenMove = useCallback(async () => {
+    // A move/capture is already animating for this token; ignore repeat clicks
+    // so the same dice roll cannot be applied twice.
+    if (isMoveInFlight.current) return;
+    if (!isActive || diceNumber === -1 || !diceNumber || isLocked) return;
+    isMoveInFlight.current = true;
     try {
-      if (!isActive || diceNumber === -1 || !diceNumber || isLocked) return;
       const moveData = await moveAndCapture(token, diceNumber);
       if (!moveData) return;
       const { hasTokenReachedHome, isCaptured, hasPlayerWon } = moveData;
@@ -132,9 +142,13 @@ export default function Token({ colour, id, tokenClickData }: Props) {
       ) {
         return changeTurnFn();
       }
-      saveState(store.getState());
+      // Only persist once no other queued movement is still in flight, otherwise
+      // saveState would see isAnyTokenMoving and reject the transitional state.
+      if (!isMoveQueueBusy()) saveState(store.getState());
     } catch (e) {
       logError('Token.executeTokenMove')(e);
+    } finally {
+      isMoveInFlight.current = false;
     }
   }, [
     changeTurnFn,
@@ -159,8 +173,13 @@ export default function Token({ colour, id, tokenClickData }: Props) {
 
   const handleTokenClick: React.MouseEventHandler<HTMLButtonElement> = (e) => {
     if (e.detail === 0) e.stopPropagation();
-    if (isLocked && isActive && diceNumber !== -1 && diceNumber) void unlock();
     tokenElRef.current?.blur?.();
+    // Unlocking and moving are mutually exclusive for a single click: a locked
+    // token only unlocks, everything else attempts a move.
+    if (isLocked && isActive && diceNumber !== -1 && diceNumber) {
+      void unlock();
+      return;
+    }
     void executeTokenMove();
   };
 

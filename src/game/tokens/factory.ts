@@ -1,7 +1,7 @@
 import type { TPlayerColour, TCoordinate } from '../../types';
 import type { TToken } from '../../types';
 import { ERRORS } from '../../utils/errors';
-import { defaultTokenAlignmentData } from './alignment';
+import { defaultTokenAlignmentData } from './alignmentData';
 import { TOKEN_LOCKED_COORDINATES } from './constants';
 
 export function genLockedTokens(colour: TPlayerColour): TToken[] {

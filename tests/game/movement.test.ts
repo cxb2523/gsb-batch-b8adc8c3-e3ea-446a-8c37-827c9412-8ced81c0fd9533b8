@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { calculateSequence } from '../../src/game/movement/calculateSequence';
 import { playerSequences } from '../../src/game/players/constants';
-import { defaultTokenAlignmentData } from '../../src/game/tokens/alignment';
+import { defaultTokenAlignmentData, getTokenAlignmentData } from '../../src/game/tokens/alignment';
 import { TOKEN_LOCKED_COORDINATES } from '../../src/game/tokens/constants';
 import { tokenPaths } from '../../src/game/tokens/paths';
 import { getPlayer, getToken } from '../../src/state/slices/playersSlice';
@@ -158,6 +158,52 @@ describe('Test game/movement', () => {
         expect(captureData[0].moveSequence).toEqual(tokenPaths.red.slice(0, 46).reverse());
         expect(captureData[0].moveSequence[0]).toEqual(tokenPaths.red[45]);
         expect(captureData[0].moveSequence.at(-1)).toEqual(tokenPaths.red[0]);
+      });
+
+      it('lays the destination tile out for its real count after a capture', () => {
+        const state = buildState();
+        const mover = getToken(state.players, 'blue', 0);
+        placeOnPath(mover, 2);
+        // A teammate already waiting on the destination tile.
+        const teammate = getToken(state.players, 'blue', 1);
+        placeOnPath(teammate, 6);
+
+        const { nextState } = calculateSequence(state, mover, 4);
+
+        // Two blue tokens now share the tile -> the two-token layout.
+        expect(getToken(nextState.players, 'blue', 0).tokenAlignmentData).toEqual(
+          getTokenAlignmentData(2)[0]
+        );
+        expect(getToken(nextState.players, 'blue', 1).tokenAlignmentData).toEqual(
+          getTokenAlignmentData(2)[1]
+        );
+      });
+
+      it('re-lays out the tile a captured token flees back to its base', () => {
+        const state = buildState();
+        const mover = getToken(state.players, 'blue', 0);
+        placeOnPath(mover, 2);
+        // Two red tokens stacked on the tile the blue token will land on.
+        const redA = getToken(state.players, 'red', 0);
+        const redB = getToken(state.players, 'red', 1);
+        placeOnPath(redA, 45);
+        placeOnPath(redB, 45);
+        redA.tokenAlignmentData = getTokenAlignmentData(2)[0];
+        redB.tokenAlignmentData = getTokenAlignmentData(2)[1];
+
+        const { nextState, captureData } = calculateSequence(state, mover, 4);
+
+        expect(captureData).toHaveLength(2);
+        // Both red tokens walk their own path back and end up in the base at
+        // full size, with their own base layout recomputed.
+        [0, 1].forEach((id) => {
+          expect(getToken(nextState.players, 'red', id).coordinates).toEqual(
+            TOKEN_LOCKED_COORDINATES.red[id]
+          );
+          expect(getToken(nextState.players, 'red', id).tokenAlignmentData).toEqual(
+            defaultTokenAlignmentData
+          );
+        });
       });
 
       it('captures every opponent token on the destination tile, regardless of colour', () => {

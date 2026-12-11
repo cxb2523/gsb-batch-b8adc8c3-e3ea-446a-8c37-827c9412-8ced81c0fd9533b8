@@ -5,11 +5,9 @@ import playersReducer, {
   deactivateAllTokens,
   lockToken,
   markTokenAsReachedHome,
-  setTokenAlignmentData,
   updateTokenCoordinatesAndDirection,
 } from '../../state/slices/playersSlice';
 import { areCoordsEqual } from '../coords/logic';
-import { defaultTokenAlignmentData } from '../tokens/alignment';
 import { TOKEN_SAFE_COORDINATES } from '../tokens/constants';
 import { tokenPaths } from '../tokens/paths';
 import { getNextPlayer } from '../players/logic';
@@ -54,17 +52,11 @@ export const calculateSequence = (
       if (p.colour !== token.colour) {
         p.tokens.forEach((t) => {
           if (areCoordsEqual(t.coordinates, finalCoordinate)) {
+            // lockToken both sends the token home and re-derives tile alignment
+            // from the real remaining token count.
             nextState.players = playersReducer(
               nextState.players,
               lockToken({ colour: t.colour, id: t.id })
-            );
-            nextState.players = playersReducer(
-              nextState.players,
-              setTokenAlignmentData({
-                colour: t.colour,
-                id: t.id,
-                newAlignmentData: defaultTokenAlignmentData,
-              })
             );
             const idx = tokenPaths[t.colour].findIndex((c) => areCoordsEqual(c, t.coordinates));
             const moveSequence = tokenPaths[t.colour].slice(0, idx + 1).reverse();
