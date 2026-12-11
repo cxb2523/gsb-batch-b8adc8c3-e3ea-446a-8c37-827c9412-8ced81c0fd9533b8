@@ -12,7 +12,6 @@ import {
   startTimeAtom,
 } from '../atoms/gameAtoms';
 import { audioManager, scales, type ScaleName } from '../lib/audio';
-import { useMenuKeyboard } from '../hooks/useMenuKeyboard';
 import { useFullscreen } from '../hooks/useFullscreen';
 import { useScreenOrientation } from '../hooks/useScreenOrientation';
 
@@ -62,7 +61,6 @@ function LevelList() {
 }
 
 function LevelSelectScreen() {
-  useMenuKeyboard(); // Enable keyboard sounds on this screen
   const [currentScale, setCurrentScale] = useAtom(scaleAtom);
   const [customScaleInput, setCustomScaleInput] = useState('C2 D2 E2 G2 A2 C3 D3 E3 G3');
   const [showCustomInput, setShowCustomInput] = useState(false);

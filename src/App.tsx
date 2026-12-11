@@ -1,10 +1,10 @@
 import { useAtom } from 'jotai';
 import { RefreshCw, Home, Maximize, Minimize } from 'lucide-react';
 import { audioManager } from './lib/audio';
+import { inputEngine } from './lib/input';
 import { screenAtom } from './atoms/gameAtoms';
 import GameContainer from './components/GameContainer';
 import { useGameLogic } from './hooks/useGameLogic';
-import { useGlobalAudio } from './hooks/useGlobalAudio';
 import { useEffect, useState } from 'react';
 import TouchOverlay from './components/TouchOverlay';
 import { useScreenOrientation } from './hooks/useScreenOrientation';
@@ -13,7 +13,6 @@ import { useFullscreen } from './hooks/useFullscreen';
 const isTouchDevice = () => 'ontouchstart' in window || navigator.maxTouchPoints > 0;
 
 function App() {
-  useGlobalAudio(); // Mount the global audio handler
   const { isFullscreen, toggleFullscreen } = useFullscreen();
   const { lockOrientation, unlockOrientation } = useScreenOrientation();
   const [screen, setScreen] = useAtom(screenAtom);
@@ -25,6 +24,9 @@ function App() {
   }, []);
 
   const handleBackToMenu = () => {
+    // Release every key/touch source and stop all audio on exit so no ghost
+    // key or lingering note can survive into the menu.
+    inputEngine.reset();
     audioManager.releaseAll();
     unlockOrientation();
     setScreen('levelSelect');
