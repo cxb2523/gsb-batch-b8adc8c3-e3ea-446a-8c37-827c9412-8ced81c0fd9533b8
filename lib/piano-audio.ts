@@ -219,7 +219,10 @@ export class GrandAudio implements PianoAudio {
       Math.abs(s.midi - midi) < Math.abs(best.midi - midi) ? s : best,
     );
     const buffer = this.buffers.get(closest.midi);
-    if (!buffer) return;
+    if (!buffer) {
+      this.voices.delete(voice.id);
+      return;
+    }
     if (sampleOffset * Math.pow(2, (midi - closest.midi) / 12) >= buffer.duration) {
       this.voices.delete(voice.id);
       return;
@@ -285,9 +288,10 @@ export class GrandAudio implements PianoAudio {
       Math.max(0, resumeFrom - note.time),
     );
   }
-  cancelScore() {
+  /** Fade out only demo-score voices; manually played voices keep ringing. */
+  cancelScore(seconds = 0.025) {
     for (const voice of this.voices.values())
-      if (voice.score) this.stopVoice(voice, 0.025);
+      if (voice.score) this.stopVoice(voice, seconds);
   }
   capture() {
     if (!this.context || !this.analyser) throw Error('Audio not ready');
@@ -317,9 +321,17 @@ export class GrandAudio implements PianoAudio {
       return;
     }
     const t = this.context.currentTime;
-    voice.gain.gain.cancelScheduledValues(t);
-    voice.gain.gain.setValueAtTime(voice.gain.gain.value, t);
-    voice.gain.gain.exponentialRampToValueAtTime(0.0001, t + seconds);
+    const param = voice.gain.gain;
+    // Hold the currently sounding level before fading out. Re-arming from
+    // the parameter's intrinsic value could resurrect an already-fading
+    // tail at full volume for a few milliseconds.
+    if (typeof param.cancelAndHoldAtTime === 'function')
+      param.cancelAndHoldAtTime(t);
+    else {
+      param.cancelScheduledValues(t);
+      param.setValueAtTime(param.value, t);
+    }
+    param.exponentialRampToValueAtTime(0.0001, t + seconds);
     voice.source.stop(t + seconds + 0.02);
   }
   silence() {

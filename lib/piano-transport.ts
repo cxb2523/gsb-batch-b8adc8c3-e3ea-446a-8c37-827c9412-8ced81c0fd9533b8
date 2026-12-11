@@ -76,7 +76,9 @@ export class PianoTransport {
       }
       onProgress(Math.max(0, this.position));
       if (this.audio.context!.currentTime - origin > score.duration + 0.03) {
-        this.stop(false);
+        // The piece is over: fade the remaining score voices out gently so
+        // their tails cannot linger and stack with manual playing.
+        this.stop(0.6);
         onFinish();
       } else this.frame = requestAnimationFrame(draw);
     };
@@ -87,7 +89,11 @@ export class PianoTransport {
     this.stop();
     return this.position;
   }
-  stop(cancelAudio = true) {
+  /** Halt the score clock. `scoreFade` is the seconds over which remaining
+   * score voices fade out; `false` keeps them ringing (not used by default).
+   * Only score voices are touched — manual voices live in GrandAudio's
+   * separate ownership and are never cancelled here. */
+  stop(scoreFade: number | false = 0.025) {
     this.generation++;
     this.playing = false;
     if (this.timer) clearInterval(this.timer);
@@ -95,7 +101,7 @@ export class PianoTransport {
     if (this.backgroundSchedule) document.removeEventListener('visibilitychange', this.backgroundSchedule);
     this.backgroundSchedule = null;
     cancelAnimationFrame(this.frame);
-    if (cancelAudio) this.audio.cancelScore();
+    if (scoreFade !== false) this.audio.cancelScore(scoreFade);
     this.state.releaseSource('demo:');
     this.state.visualOnly = false;
   }

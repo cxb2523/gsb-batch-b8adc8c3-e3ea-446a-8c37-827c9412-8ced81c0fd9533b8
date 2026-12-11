@@ -325,17 +325,25 @@ export default function Home() {
         helpRef.current
       )
         return;
-      const target = e.target as HTMLElement;
-      if (
-        target.closest(
-          'input,textarea,select,[role="slider"],[contenteditable="true"]',
-        )
-      )
-        return;
+      // Panic must work no matter which control currently has focus.
       if (e.code === 'Escape') {
         allOff();
         return;
       }
+      const target = e.target as HTMLElement;
+      // Text entry keeps every key. Non-text controls (the seek slider is a
+      // range input) keep only their own adjustment keys, so piano keys and
+      // pedals still sound right after seeking or touching a control.
+      const adjustment = /^(Arrow|Home|End|PageUp|PageDown)/.test(e.code);
+      const field = target.closest(
+        'input,textarea,select,[contenteditable="true"]',
+      );
+      if (field) {
+        const nonText =
+          field instanceof HTMLInputElement &&
+          /^(range|checkbox|radio|button|file|hidden|color)$/i.test(field.type);
+        if (!nonText || adjustment) return;
+      } else if (target.closest('[role="slider"]') && adjustment) return;
       if (recordingTask.current) return;
       if (e.code in PEDAL_KEYS) {
         e.preventDefault();
@@ -373,10 +381,17 @@ export default function Home() {
     const visibility = () => {
       if (document.hidden) blur();
     };
+    const focusIn = (e: FocusEvent) => {
+      // An open <select> dropdown is a native popup: it can swallow the
+      // matching keyup, leaving a note or pedal source stuck down. Release
+      // physical input cleanly when focus moves into one.
+      if ((e.target as HTMLElement | null)?.closest?.('select')) blur();
+    };
     window.addEventListener('keydown', down);
     window.addEventListener('keyup', up);
     window.addEventListener('blur', blur);
     document.addEventListener('visibilitychange', visibility);
+    document.addEventListener('focusin', focusIn);
     const data = new Uint8Array(256);
     const draw = () => {
       if (disposed) return;
@@ -410,6 +425,7 @@ export default function Home() {
       window.removeEventListener('keyup', up);
       window.removeEventListener('blur', blur);
       document.removeEventListener('visibilitychange', visibility);
+      document.removeEventListener('focusin', focusIn);
       delete (window as unknown as Record<string, unknown>).__grandAtelier;
     };
   }, []);
