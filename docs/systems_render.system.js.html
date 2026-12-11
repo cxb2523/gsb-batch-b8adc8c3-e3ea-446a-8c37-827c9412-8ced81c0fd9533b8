@@ -1,0 +1,1139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    
+    <meta charset="utf-8">
+    <title>systems/render.system.js - Documentation</title>
+    
+    
+    <script src="scripts/prettify/prettify.js"></script>
+    <script src="scripts/prettify/lang-css.js"></script>
+    <!--[if lt IE 9]>
+      <script src="//html5shiv.googlecode.com/svn/trunk/html5.js"></script>
+    <![endif]-->
+    <link type="text/css" rel="stylesheet" href="styles/prettify.css">
+    <link type="text/css" rel="stylesheet" href="styles/jsdoc.css">
+    <script src="scripts/nav.js" defer></script>
+    
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+</head>
+<body>
+
+<input type="checkbox" id="nav-trigger" class="nav-trigger" />
+<label for="nav-trigger" class="navicon-button x">
+  <div class="navicon"></div>
+</label>
+
+<label for="nav-trigger" class="overlay"></label>
+
+<nav >
+    
+    <input type="text" id="nav-search" placeholder="Search" />
+    
+    
+    <h2><a href="index.html">Home</a></h2><h3>Classes</h3><ul><li><a href="AABB.html">AABB</a><ul class='methods'><li data-type='method'><a href="AABB.html#clone">clone</a></li><li data-type='method'><a href="AABB.html#equal">equal</a></li><li data-type='method'><a href="AABB.html#translate">translate</a></li><li data-type='method'><a href="AABB.html#translateX">translateX</a></li><li data-type='method'><a href="AABB.html#translateY">translateY</a></li><li data-type='method'><a href="AABB.html#.distanceManhattan">distanceManhattan</a></li><li data-type='method'><a href="AABB.html#.distanceX">distanceX</a></li><li data-type='method'><a href="AABB.html#.distanceY">distanceY</a></li><li data-type='method'><a href="AABB.html#.from">from</a></li><li data-type='method'><a href="AABB.html#.fromSize">fromSize</a></li><li data-type='method'><a href="AABB.html#.overlapX">overlapX</a></li><li data-type='method'><a href="AABB.html#.overlapY">overlapY</a></li></ul></li><li><a href="Actor.html">Actor</a><ul class='methods'><li data-type='method'><a href="Actor.html#addMidi">addMidi</a></li><li data-type='method'><a href="Actor.html#addSound">addSound</a></li><li data-type='method'><a href="Actor.html#addVibration">addVibration</a></li><li data-type='method'><a href="Actor.html#attachMask">attachMask</a></li><li data-type='method'><a href="Actor.html#detachMask">detachMask</a></li><li data-type='method'><a href="Actor.html#follow">follow</a></li><li data-type='method'><a href="Actor.html#getComponent">getComponent</a></li><li data-type='method'><a href="Actor.html#hasCollider">hasCollider</a></li><li data-type='method'><a href="Actor.html#hasComponent">hasComponent</a></li><li data-type='method'><a href="Actor.html#hasSprite">hasSprite</a></li><li data-type='method'><a href="Actor.html#listenAction">listenAction</a></li><li data-type='method'><a href="Actor.html#listenState">listenState</a></li><li data-type='method'><a href="Actor.html#mimic">mimic</a></li><li data-type='method'><a href="Actor.html#onAfterRemove">onAfterRemove</a></li><li data-type='method'><a href="Actor.html#onAttachMask">onAttachMask</a></li><li data-type='method'><a href="Actor.html#onBeforeRemove">onBeforeRemove</a></li><li data-type='method'><a href="Actor.html#onCollide">onCollide</a></li><li data-type='method'><a href="Actor.html#onCollideEnter">onCollideEnter</a></li><li data-type='method'><a href="Actor.html#onCollideLeave">onCollideLeave</a></li><li data-type='method'><a href="Actor.html#onCreate">onCreate</a></li><li data-type='method'><a href="Actor.html#onDetachMask">onDetachMask</a></li><li data-type='method'><a href="Actor.html#onSetVisible">onSetVisible</a></li><li data-type='method'><a href="Actor.html#onSetZIndex">onSetZIndex</a></li><li data-type='method'><a href="Actor.html#onSoundFinish">onSoundFinish</a></li><li data-type='method'><a href="Actor.html#onTick">onTick</a></li><li data-type='method'><a href="Actor.html#onTranslate">onTranslate</a></li><li data-type='method'><a href="Actor.html#removeCollider">removeCollider</a></li><li data-type='method'><a href="Actor.html#removeComponent">removeComponent</a></li><li data-type='method'><a href="Actor.html#removeMidi">removeMidi</a></li><li data-type='method'><a href="Actor.html#removeMidis">removeMidis</a></li><li data-type='method'><a href="Actor.html#removeSound">removeSound</a></li><li data-type='method'><a href="Actor.html#removeSounds">removeSounds</a></li><li data-type='method'><a href="Actor.html#removeSprite">removeSprite</a></li><li data-type='method'><a href="Actor.html#removeVibration">removeVibration</a></li><li data-type='method'><a href="Actor.html#removeVibrations">removeVibrations</a></li><li data-type='method'><a href="Actor.html#setCollider">setCollider</a></li><li data-type='method'><a href="Actor.html#setComponent">setComponent</a></li><li data-type='method'><a href="Actor.html#setIdentifier">setIdentifier</a></li><li data-type='method'><a href="Actor.html#setLabel">setLabel</a></li><li data-type='method'><a href="Actor.html#setSprite">setSprite</a></li><li data-type='method'><a href="Actor.html#setTiling">setTiling</a></li><li data-type='method'><a href="Actor.html#setVisible">setVisible</a></li><li data-type='method'><a href="Actor.html#setZIndex">setZIndex</a></li><li data-type='method'><a href="Actor.html#translate">translate</a></li><li data-type='method'><a href="Actor.html#translateTo">translateTo</a></li><li data-type='method'><a href="Actor.html#translateX">translateX</a></li><li data-type='method'><a href="Actor.html#translateY">translateY</a></li><li data-type='method'><a href="Actor.html#triggerAction">triggerAction</a></li><li data-type='method'><a href="Actor.html#triggerState">triggerState</a></li><li data-type='method'><a href="Actor.html#unfollow">unfollow</a></li><li data-type='method'><a href="Actor.html#unlistenAction">unlistenAction</a></li><li data-type='method'><a href="Actor.html#unlistenState">unlistenState</a></li><li data-type='method'><a href="Actor.html#unmimic">unmimic</a></li></ul></li><li><a href="BehaviorTree.html">BehaviorTree</a><ul class='methods'><li data-type='method'><a href="BehaviorTree.html#tick">tick</a></li></ul></li><li><a href="BehaviorTreeNode.html">BehaviorTreeNode</a><ul class='methods'><li data-type='method'><a href="BehaviorTreeNode.html#tick">tick</a></li></ul></li><li><a href="BehaviorTreeNodeAction.html">BehaviorTreeNodeAction</a><ul class='methods'><li data-type='method'><a href="BehaviorTreeNodeAction.html#tick">tick</a></li></ul></li><li><a href="BehaviorTreeNodeSelector.html">BehaviorTreeNodeSelector</a><ul class='methods'><li data-type='method'><a href="BehaviorTreeNodeSelector.html#tick">tick</a></li></ul></li><li><a href="BehaviorTreeNodeSequencer.html">BehaviorTreeNodeSequencer</a><ul class='methods'><li data-type='method'><a href="BehaviorTreeNodeSequencer.html#tick">tick</a></li></ul></li><li><a href="Collider.html">Collider</a></li><li><a href="Curve.html">Curve</a><ul class='methods'><li data-type='method'><a href="Curve.html#getProgress">getProgress</a></li><li data-type='method'><a href="Curve.html#getValues">getValues</a></li><li data-type='method'><a href="Curve.html#setDuration">setDuration</a></li></ul></li><li><a href="Engine.html">Engine</a><ul class='methods'><li data-type='method'><a href="Engine.html#checkResized">checkResized</a></li><li data-type='method'><a href="Engine.html#createStage">createStage</a></li><li data-type='method'><a href="Engine.html#getBoundariesFromFraming">getBoundariesFromFraming</a></li><li data-type='method'><a href="Engine.html#getBoundariesFromScreen">getBoundariesFromScreen</a></li><li data-type='method'><a href="Engine.html#getInput">getInput</a></li><li data-type='method'><a href="Engine.html#getInputAnalog">getInputAnalog</a></li><li data-type='method'><a href="Engine.html#getInputDown">getInputDown</a></li><li data-type='method'><a href="Engine.html#getInputUp">getInputUp</a></li><li data-type='method'><a href="Engine.html#getTranslationFromScreen">getTranslationFromScreen</a></li><li data-type='method'><a href="Engine.html#getTranslationFromViewportPointer">getTranslationFromViewportPointer</a></li><li data-type='method'><a href="Engine.html#hasAssetLoaded">hasAssetLoaded</a></li><li data-type='method'><a href="Engine.html#initiate">initiate</a></li><li data-type='method'><a href="Engine.html#preload">preload</a></li><li data-type='method'><a href="Engine.html#raycast">raycast</a></li><li data-type='method'><a href="Engine.html#removePointerNative">removePointerNative</a></li><li data-type='method'><a href="Engine.html#setColor">setColor</a></li><li data-type='method'><a href="Engine.html#setFraming">setFraming</a></li><li data-type='method'><a href="Engine.html#terminate">terminate</a></li><li data-type='method'><a href="Engine.html#tick">tick</a></li></ul></li><li><a href="EventBus.html">EventBus</a><ul class='methods'><li data-type='method'><a href="EventBus.html#clear">clear</a></li><li data-type='method'><a href="EventBus.html#listen">listen</a></li><li data-type='method'><a href="EventBus.html#trigger">trigger</a></li><li data-type='method'><a href="EventBus.html#unlisten">unlisten</a></li></ul></li><li><a href="EventGamepad.html">EventGamepad</a></li><li><a href="EventGamepadAnalog.html">EventGamepadAnalog</a></li><li><a href="EventGamepadDigital.html">EventGamepadDigital</a></li><li><a href="EventGravityAnalog.html">EventGravityAnalog</a></li><li><a href="EventGravityDigital.html">EventGravityDigital</a></li><li><a href="EventGyroscopeAnalog.html">EventGyroscopeAnalog</a></li><li><a href="EventGyroscopeDigital.html">EventGyroscopeDigital</a></li><li><a href="EventMidi.html">EventMidi</a></li><li><a href="EventMidiAnalog.html">EventMidiAnalog</a></li><li><a href="EventMidiDigital.html">EventMidiDigital</a></li><li><a href="EventPointerAnalog.html">EventPointerAnalog</a></li><li><a href="EventPointerDigital.html">EventPointerDigital</a></li><li><a href="ExtensionGamepad.html">ExtensionGamepad</a><ul class='methods'><li data-type='method'><a href="ExtensionGamepad.html#.activate">activate</a></li></ul></li><li><a href="ExtensionGravity.html">ExtensionGravity</a><ul class='methods'><li data-type='method'><a href="ExtensionGravity.html#.activate">activate</a></li></ul></li><li><a href="ExtensionGyroscope.html">ExtensionGyroscope</a><ul class='methods'><li data-type='method'><a href="ExtensionGyroscope.html#.activate">activate</a></li></ul></li><li><a href="ExtensionMidi.html">ExtensionMidi</a><ul class='methods'><li data-type='method'><a href="ExtensionMidi.html#.activate">activate</a></li></ul></li><li><a href="ExtensionPointer.html">ExtensionPointer</a><ul class='methods'><li data-type='method'><a href="ExtensionPointer.html#.activate">activate</a></li></ul></li><li><a href="FiniteStateMachine.html">FiniteStateMachine</a><ul class='methods'><li data-type='method'><a href="FiniteStateMachine.html#initiate">initiate</a></li><li data-type='method'><a href="FiniteStateMachine.html#tick">tick</a></li></ul></li><li><a href="Grid.html">Grid</a><ul class='methods'><li data-type='method'><a href="Grid.html#clear">clear</a></li><li data-type='method'><a href="Grid.html#clone">clone</a></li><li data-type='method'><a href="Grid.html#delete">delete</a></li><li data-type='method'><a href="Grid.html#get">get</a></li><li data-type='method'><a href="Grid.html#has">has</a></li><li data-type='method'><a href="Grid.html#iterate">iterate</a></li><li data-type='method'><a href="Grid.html#map">map</a></li><li data-type='method'><a href="Grid.html#set">set</a></li><li data-type='method'><a href="Grid.html#traverse">traverse</a></li><li data-type='method'><a href="Grid.html#unwatch">unwatch</a></li><li data-type='method'><a href="Grid.html#unwatchAll">unwatchAll</a></li><li data-type='method'><a href="Grid.html#watch">watch</a></li><li data-type='method'><a href="Grid.html#.from">from</a></li></ul></li><li><a href="Heap.html">Heap</a><ul class='methods'><li data-type='method'><a href="Heap.html#pop">pop</a></li><li data-type='method'><a href="Heap.html#push">push</a></li></ul></li><li><a href="Loop.html">Loop</a><ul class='methods'><li data-type='method'><a href="Loop.html#initiate">initiate</a></li><li data-type='method'><a href="Loop.html#terminate">terminate</a></li></ul></li><li><a href="Mask.html">Mask</a><ul class='methods'><li data-type='method'><a href="Mask.html#setSprite">setSprite</a></li><li data-type='method'><a href="Mask.html#translate">translate</a></li><li data-type='method'><a href="Mask.html#translateTo">translateTo</a></li><li data-type='method'><a href="Mask.html#translateX">translateX</a></li><li data-type='method'><a href="Mask.html#translateY">translateY</a></li></ul></li><li><a href="Midi.html">Midi</a></li><li><a href="Pathfinder.html">Pathfinder</a><ul class='methods'><li data-type='method'><a href="Pathfinder.html#find">find</a></li></ul></li><li><a href="Preloadable.html">Preloadable</a></li><li><a href="Quaternion.html">Quaternion</a></li><li><a href="Queue.html">Queue</a><ul class='methods'><li data-type='method'><a href="Queue.html#clear">clear</a></li><li data-type='method'><a href="Queue.html#pop">pop</a></li><li data-type='method'><a href="Queue.html#push">push</a></li></ul></li><li><a href="Seed.html">Seed</a><ul class='methods'><li data-type='method'><a href="Seed.html#random">random</a></li><li data-type='method'><a href="Seed.html#range">range</a></li><li data-type='method'><a href="Seed.html#shuffle">shuffle</a></li><li data-type='method'><a href="Seed.html#success">success</a></li></ul></li><li><a href="Shader.html">Shader</a></li><li><a href="Sound.html">Sound</a></li><li><a href="Sprite.html">Sprite</a></li><li><a href="Stack.html">Stack</a><ul class='methods'><li data-type='method'><a href="Stack.html#clear">clear</a></li><li data-type='method'><a href="Stack.html#pop">pop</a></li><li data-type='method'><a href="Stack.html#push">push</a></li></ul></li><li><a href="Stage.html">Stage</a><ul class='methods'><li data-type='method'><a href="Stage.html#createActor">createActor</a></li><li data-type='method'><a href="Stage.html#getActorWithLabel">getActorWithLabel</a></li><li data-type='method'><a href="Stage.html#getActorsWithLabel">getActorsWithLabel</a></li><li data-type='method'><a href="Stage.html#getMask">getMask</a></li><li data-type='method'><a href="Stage.html#hasActor">hasActor</a></li><li data-type='method'><a href="Stage.html#hasActorWithLabel">hasActorWithLabel</a></li><li data-type='method'><a href="Stage.html#hasMask">hasMask</a></li><li data-type='method'><a href="Stage.html#onCreate">onCreate</a></li><li data-type='method'><a href="Stage.html#onRemove">onRemove</a></li><li data-type='method'><a href="Stage.html#removeActor">removeActor</a></li><li data-type='method'><a href="Stage.html#removeActorWithLabel">removeActorWithLabel</a></li><li data-type='method'><a href="Stage.html#removeActors">removeActors</a></li><li data-type='method'><a href="Stage.html#removeActorsWithLabel">removeActorsWithLabel</a></li><li data-type='method'><a href="Stage.html#removeMask">removeMask</a></li><li data-type='method'><a href="Stage.html#setMask">setMask</a></li><li data-type='method'><a href="Stage.html#setPointOfView">setPointOfView</a></li></ul></li><li><a href="State.html">State</a><ul class='methods'><li data-type='method'><a href="State.html#getState">getState</a></li><li data-type='method'><a href="State.html#setState">setState</a></li><li data-type='method'><a href="State.html#unwatchAll">unwatchAll</a></li><li data-type='method'><a href="State.html#unwatchState">unwatchState</a></li><li data-type='method'><a href="State.html#watchState">watchState</a></li></ul></li><li><a href="System.html">System</a><ul class='methods'><li data-type='method'><a href="System.html#initiate">initiate</a></li><li data-type='method'><a href="System.html#onInitiate">onInitiate</a></li><li data-type='method'><a href="System.html#onTerminate">onTerminate</a></li><li data-type='method'><a href="System.html#onTick">onTick</a></li><li data-type='method'><a href="System.html#terminate">terminate</a></li><li data-type='method'><a href="System.html#tick">tick</a></li></ul></li><li><a href="SystemActor.html">SystemActor</a><ul class='methods'><li data-type='method'><a href="SystemActor.html#onTick">onTick</a></li></ul></li><li><a href="SystemAudio.html">SystemAudio</a><ul class='methods'><li data-type='method'><a href="SystemAudio.html#hasAssetLoaded">hasAssetLoaded</a></li><li data-type='method'><a href="SystemAudio.html#loadAudio">loadAudio</a></li><li data-type='method'><a href="SystemAudio.html#onInitiate">onInitiate</a></li><li data-type='method'><a href="SystemAudio.html#onTerminate">onTerminate</a></li><li data-type='method'><a href="SystemAudio.html#onTick">onTick</a></li></ul></li><li><a href="SystemCollision.html">SystemCollision</a><ul class='methods'><li data-type='method'><a href="SystemCollision.html#onInitiate">onInitiate</a></li><li data-type='method'><a href="SystemCollision.html#onTick">onTick</a></li></ul></li><li><a href="SystemInput.html">SystemInput</a><ul class='methods'><li data-type='method'><a href="SystemInput.html#getInput">getInput</a></li><li data-type='method'><a href="SystemInput.html#getInputAnalog">getInputAnalog</a></li><li data-type='method'><a href="SystemInput.html#getInputDown">getInputDown</a></li><li data-type='method'><a href="SystemInput.html#getInputUp">getInputUp</a></li><li data-type='method'><a href="SystemInput.html#onInitiate">onInitiate</a></li><li data-type='method'><a href="SystemInput.html#onTerminate">onTerminate</a></li><li data-type='method'><a href="SystemInput.html#onTick">onTick</a></li></ul></li><li><a href="SystemMidi.html">SystemMidi</a><ul class='methods'><li data-type='method'><a href="SystemMidi.html#onTick">onTick</a></li></ul></li><li><a href="SystemRender.html">SystemRender</a><ul class='methods'><li data-type='method'><a href="SystemRender.html#$getActorsVisible">$getActorsVisible</a></li><li data-type='method'><a href="SystemRender.html#checkResized">checkResized</a></li><li data-type='method'><a href="SystemRender.html#getBoundariesFromFraming">getBoundariesFromFraming</a></li><li data-type='method'><a href="SystemRender.html#getBoundariesFromScreen">getBoundariesFromScreen</a></li><li data-type='method'><a href="SystemRender.html#getTranslationFromScreen">getTranslationFromScreen</a></li><li data-type='method'><a href="SystemRender.html#hasAssetLoaded">hasAssetLoaded</a></li><li data-type='method'><a href="SystemRender.html#loadTexture">loadTexture</a></li><li data-type='method'><a href="SystemRender.html#onInitiate">onInitiate</a></li><li data-type='method'><a href="SystemRender.html#onTerminate">onTerminate</a></li><li data-type='method'><a href="SystemRender.html#onTick">onTick</a></li><li data-type='method'><a href="SystemRender.html#raycast">raycast</a></li><li data-type='method'><a href="SystemRender.html#removePointerNative">removePointerNative</a></li><li data-type='method'><a href="SystemRender.html#setColor">setColor</a></li><li data-type='method'><a href="SystemRender.html#setFraming">setFraming</a></li></ul></li><li><a href="SystemVibration.html">SystemVibration</a><ul class='methods'><li data-type='method'><a href="SystemVibration.html#onInitiate">onInitiate</a></li><li data-type='method'><a href="SystemVibration.html#onTerminate">onTerminate</a></li><li data-type='method'><a href="SystemVibration.html#onTick">onTick</a></li></ul></li><li><a href="Timeline.html">Timeline</a><ul class='methods'><li data-type='method'><a href="Timeline.html#addTimeline">addTimeline</a></li><li data-type='method'><a href="Timeline.html#clone">clone</a></li><li data-type='method'><a href="Timeline.html#offset">offset</a></li><li data-type='method'><a href="Timeline.html#seekName">seekName</a></li><li data-type='method'><a href="Timeline.html#seekTimecode">seekTimecode</a></li><li data-type='method'><a href="Timeline.html#tick">tick</a></li></ul></li><li><a href="TimelineKeyframe.html">TimelineKeyframe</a><ul class='methods'><li data-type='method'><a href="TimelineKeyframe.html#clone">clone</a></li><li data-type='method'><a href="TimelineKeyframe.html#offset">offset</a></li></ul></li><li><a href="Vector2.html">Vector2</a><ul class='methods'><li data-type='method'><a href="Vector2.html#add">add</a></li><li data-type='method'><a href="Vector2.html#ceil">ceil</a></li><li data-type='method'><a href="Vector2.html#clone">clone</a></li><li data-type='method'><a href="Vector2.html#equal">equal</a></li><li data-type='method'><a href="Vector2.html#floor">floor</a></li><li data-type='method'><a href="Vector2.html#length">length</a></li><li data-type='method'><a href="Vector2.html#multiply">multiply</a></li><li data-type='method'><a href="Vector2.html#negate">negate</a></li><li data-type='method'><a href="Vector2.html#normalize">normalize</a></li><li data-type='method'><a href="Vector2.html#rotate">rotate</a></li><li data-type='method'><a href="Vector2.html#round">round</a></li><li data-type='method'><a href="Vector2.html#scale">scale</a></li><li data-type='method'><a href="Vector2.html#subtract">subtract</a></li><li data-type='method'><a href="Vector2.html#.deserialize">deserialize</a></li><li data-type='method'><a href="Vector2.html#.distanceDiagonal">distanceDiagonal</a></li><li data-type='method'><a href="Vector2.html#.distanceEuclidean">distanceEuclidean</a></li><li data-type='method'><a href="Vector2.html#.distanceManhattan">distanceManhattan</a></li><li data-type='method'><a href="Vector2.html#.from">from</a></li><li data-type='method'><a href="Vector2.html#.serialize">serialize</a></li></ul></li><li><a href="Vector3.html">Vector3</a><ul class='methods'><li data-type='method'><a href="Vector3.html#add">add</a></li><li data-type='method'><a href="Vector3.html#ceil">ceil</a></li><li data-type='method'><a href="Vector3.html#clone">clone</a></li><li data-type='method'><a href="Vector3.html#equal">equal</a></li><li data-type='method'><a href="Vector3.html#floor">floor</a></li><li data-type='method'><a href="Vector3.html#length">length</a></li><li data-type='method'><a href="Vector3.html#multiply">multiply</a></li><li data-type='method'><a href="Vector3.html#negate">negate</a></li><li data-type='method'><a href="Vector3.html#normalize">normalize</a></li><li data-type='method'><a href="Vector3.html#rotate">rotate</a></li><li data-type='method'><a href="Vector3.html#round">round</a></li><li data-type='method'><a href="Vector3.html#scale">scale</a></li><li data-type='method'><a href="Vector3.html#subtract">subtract</a></li><li data-type='method'><a href="Vector3.html#.deserialize">deserialize</a></li><li data-type='method'><a href="Vector3.html#.from">from</a></li><li data-type='method'><a href="Vector3.html#.serialize">serialize</a></li></ul></li><li><a href="Vibration.html">Vibration</a></li></ul><h3>Modules</h3><ul><li><a href="module-COLLIDER_TYPES.html">COLLIDER_TYPES</a></li><li><a href="module-CONTENT_TYPES.html">CONTENT_TYPES</a></li><li><a href="module-CONTEXT_TYPES.html">CONTEXT_TYPES</a></li><li><a href="module-CURVES.html">CURVES</a><ul class='methods'><li data-type='method'><a href="module-CURVES.html#.cosine">cosine</a></li><li data-type='method'><a href="module-CURVES.html#.double">double</a></li><li data-type='method'><a href="module-CURVES.html#.easeIn">easeIn</a></li><li data-type='method'><a href="module-CURVES.html#.easeInOut">easeInOut</a></li><li data-type='method'><a href="module-CURVES.html#.easeOut">easeOut</a></li><li data-type='method'><a href="module-CURVES.html#.half">half</a></li><li data-type='method'><a href="module-CURVES.html#.invert">invert</a></li><li data-type='method'><a href="module-CURVES.html#.linear">linear</a></li><li data-type='method'><a href="module-CURVES.html#.multiply">multiply</a></li><li data-type='method'><a href="module-CURVES.html#.negate">negate</a></li><li data-type='method'><a href="module-CURVES.html#.reverse">reverse</a></li><li data-type='method'><a href="module-CURVES.html#.sine">sine</a></li></ul></li><li><a href="module-EVENT_CODES_GAMEPADS_PLAYSTATION.html">EVENT_CODES/GAMEPADS/PLAYSTATION</a></li><li><a href="module-EVENT_CODES_GAMEPADS_STANDARD.html">EVENT_CODES/GAMEPADS/STANDARD</a></li><li><a href="module-EVENT_CODES_GAMEPADS_XBOX.html">EVENT_CODES/GAMEPADS/XBOX</a></li><li><a href="module-EVENT_CODES_MIDI.html">EVENT_CODES/MIDI</a></li><li><a href="module-EVENT_TYPES_GAMEPAD.html">EVENT_TYPES/GAMEPAD</a></li><li><a href="module-EVENT_TYPES_GRAVITY.html">EVENT_TYPES/GRAVITY</a></li><li><a href="module-EVENT_TYPES_GYROSCOPE.html">EVENT_TYPES/GYROSCOPE</a></li><li><a href="module-EVENT_TYPES_KEYBOARD.html">EVENT_TYPES/KEYBOARD</a></li><li><a href="module-EVENT_TYPES_MIDI.html">EVENT_TYPES/MIDI</a></li><li><a href="module-EVENT_TYPES_NATIVE.html">EVENT_TYPES/NATIVE</a></li><li><a href="module-EVENT_TYPES_POINTER.html">EVENT_TYPES/POINTER</a></li><li><a href="module-FACTORIES.html">FACTORIES</a><ul class='methods'><li data-type='method'><a href="module-FACTORIES.html#.ActorWithPreloadables">ActorWithPreloadables</a></li><li data-type='method'><a href="module-FACTORIES.html#.PreloadableSound">PreloadableSound</a></li><li data-type='method'><a href="module-FACTORIES.html#.PreloadableTexture">PreloadableTexture</a></li><li data-type='method'><a href="module-FACTORIES.html#.StageWithPreloadables">StageWithPreloadables</a></li></ul></li><li><a href="module-INPUT_CODES_GAMEPADS_PLAYSTATION.html">INPUT_CODES/GAMEPADS/PLAYSTATION</a></li><li><a href="module-INPUT_CODES_GAMEPADS_STANDARD.html">INPUT_CODES/GAMEPADS/STANDARD</a></li><li><a href="module-INPUT_CODES_GAMEPADS_XBOX.html">INPUT_CODES/GAMEPADS/XBOX</a></li><li><a href="module-INPUT_CODES_GRAVITY.html">INPUT_CODES/GRAVITY</a></li><li><a href="module-INPUT_CODES_GYROSCOPE.html">INPUT_CODES/GYROSCOPE</a></li><li><a href="module-INPUT_CODES_KEYBOARDS_AZERTY.html">INPUT_CODES/KEYBOARDS/AZERTY</a></li><li><a href="module-INPUT_CODES_KEYBOARDS_QWERTY.html">INPUT_CODES/KEYBOARDS/QWERTY</a></li><li><a href="module-INPUT_CODES_KEYBOARDS_STANDARD.html">INPUT_CODES/KEYBOARDS/STANDARD</a></li><li><a href="module-INPUT_CODES_MIDI.html">INPUT_CODES/MIDI</a></li><li><a href="module-INPUT_CODES_MIDI_CHANNEL_EIGHT.html">INPUT_CODES/MIDI/CHANNEL_EIGHT</a></li><li><a href="module-INPUT_CODES_MIDI_CHANNEL_ELEVEN.html">INPUT_CODES/MIDI/CHANNEL_ELEVEN</a></li><li><a href="module-INPUT_CODES_MIDI_CHANNEL_FIFTEEN.html">INPUT_CODES/MIDI/CHANNEL_FIFTEEN</a></li><li><a href="module-INPUT_CODES_MIDI_CHANNEL_FIVE.html">INPUT_CODES/MIDI/CHANNEL_FIVE</a></li><li><a href="module-INPUT_CODES_MIDI_CHANNEL_FOUR.html">INPUT_CODES/MIDI/CHANNEL_FOUR</a></li><li><a href="module-INPUT_CODES_MIDI_CHANNEL_FOURTEEN.html">INPUT_CODES/MIDI/CHANNEL_FOURTEEN</a></li><li><a href="module-INPUT_CODES_MIDI_CHANNEL_NINE.html">INPUT_CODES/MIDI/CHANNEL_NINE</a></li><li><a href="module-INPUT_CODES_MIDI_CHANNEL_ONE.html">INPUT_CODES/MIDI/CHANNEL_ONE</a></li><li><a href="module-INPUT_CODES_MIDI_CHANNEL_SEVEN.html">INPUT_CODES/MIDI/CHANNEL_SEVEN</a></li><li><a href="module-INPUT_CODES_MIDI_CHANNEL_SIX.html">INPUT_CODES/MIDI/CHANNEL_SIX</a></li><li><a href="module-INPUT_CODES_MIDI_CHANNEL_SIXTEEN.html">INPUT_CODES/MIDI/CHANNEL_SIXTEEN</a></li><li><a href="module-INPUT_CODES_MIDI_CHANNEL_TEN.html">INPUT_CODES/MIDI/CHANNEL_TEN</a></li><li><a href="module-INPUT_CODES_MIDI_CHANNEL_THIRTEEN.html">INPUT_CODES/MIDI/CHANNEL_THIRTEEN</a></li><li><a href="module-INPUT_CODES_MIDI_CHANNEL_THREE.html">INPUT_CODES/MIDI/CHANNEL_THREE</a></li><li><a href="module-INPUT_CODES_MIDI_CHANNEL_TWELVE.html">INPUT_CODES/MIDI/CHANNEL_TWELVE</a></li><li><a href="module-INPUT_CODES_MIDI_CHANNEL_TWO.html">INPUT_CODES/MIDI/CHANNEL_TWO</a></li><li><a href="module-INPUT_CODES_POINTER.html">INPUT_CODES/POINTER</a></li><li><a href="module-MATHEMATICS.html">MATHEMATICS</a><ul class='methods'><li data-type='method'><a href="module-MATHEMATICS.html#.clamp">clamp</a></li><li data-type='method'><a href="module-MATHEMATICS.html#.hypotenuse">hypotenuse</a></li><li data-type='method'><a href="module-MATHEMATICS.html#.normalize">normalize</a></li></ul></li><li><a href="module-MEDIA_TYPES.html">MEDIA_TYPES</a></li><li><a href="module-MIDI_STATUSES.html">MIDI_STATUSES</a></li><li><a href="module-SHADER_PARAMETER_TYPES.html">SHADER_PARAMETER_TYPES</a></li><li><a href="module-STORAGE.html">STORAGE</a><ul class='methods'><li data-type='method'><a href="module-STORAGE.html#.get">get</a></li><li data-type='method'><a href="module-STORAGE.html#.has">has</a></li><li data-type='method'><a href="module-STORAGE.html#.remove">remove</a></li><li data-type='method'><a href="module-STORAGE.html#.set">set</a></li></ul></li><li><a href="module-UTILS.html">UTILS</a><ul class='methods'><li data-type='method'><a href="module-UTILS.html#.debounce">debounce</a></li><li data-type='method'><a href="module-UTILS.html#.deduplicate">deduplicate</a></li><li data-type='method'><a href="module-UTILS.html#.extract">extract</a></li><li data-type='method'><a href="module-UTILS.html#.frame">frame</a></li><li data-type='method'><a href="module-UTILS.html#.hash">hash</a></li><li data-type='method'><a href="module-UTILS.html#.noop">noop</a></li><li data-type='method'><a href="module-UTILS.html#.ready">ready</a></li><li data-type='method'><a href="module-UTILS.html#.shuffle">shuffle</a></li><li data-type='method'><a href="module-UTILS.html#.sleep">sleep</a></li><li data-type='method'><a href="module-UTILS.html#.uuid">uuid</a></li></ul></li></ul>
+    
+</nav>
+
+<div id="main">
+    
+    <h1 class="page-title">systems/render.system.js</h1>
+    
+
+    
+
+
+
+    
+    <section>
+        <article>
+            <pre class="prettyprint source linenums"><code>import {AABB, Actor, CONTEXT_TYPES, EVENT_TYPES, Mask, SHADER_PARAMETER_TYPES, Shader, Sprite, Stage, System, Vector2, Vector3} from '../index.js';
+
+/**
+ * The data URL of a PNG image of a black pixel.
+ * @type {string}
+ * @constant
+ * @private
+ */
+const $DATA_URL_IMAGE_PNG_BASE64_PIXEL_BLACK = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIW2NgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg==';
+
+/**
+ * Creates render systems.
+ *
+ * @example
+ *
+ * // minimal
+ * const system = new SystemRender({$container, $framing});
+ * system.initiate();
+ * system.tick($stage);
+ *
+ * @example
+ *
+ * // full
+ * const system = new SystemRender({$color, $container, $framing});
+ * system.initiate();
+ * system.tick($stage);
+ */
+class SystemRender extends System {
+
+    /**
+     * Stores the texture unit for the textures to preload.
+     * @type {0}
+     * @public
+     * @readonly
+     * @static
+     */
+    static UNIT_TEXTURE_0 = 0;
+
+    /**
+     * Stores the texture unit for the sprite textures.
+     * @type {1}
+     * @public
+     * @readonly
+     * @static
+     */
+    static UNIT_TEXTURE_1 = 1;
+
+    /**
+     * Stores the texture unit for the mask textures.
+     * @type {2}
+     * @public
+     * @readonly
+     * @static
+     */
+    static UNIT_TEXTURE_2 = 2;
+
+    /**
+     * Stores the common vertices positions of the sprites.
+     * @type {WebGLBuffer}
+     * @private
+     */
+    $bufferVertices;
+
+    /**
+     * Stores the cache of the texture assets.
+     * @type {Map&lt;string, WebGLTexture>}
+     * @private
+     */
+    $cacheTextures;
+
+    /**
+     * Stores the canvas element.
+     * @type {HTMLCanvasElement}
+     * @private
+     */
+    $canvas;
+
+    /**
+     * Stores the background color.
+     * @type {Vector3}
+     * @private
+     */
+    $color;
+
+    /**
+     * Stores the container.
+     * @type {HTMLElement}
+     * @private
+     */
+    $container;
+
+    /**
+     * Stores the canvas context.
+     * @type {WebGL2RenderingContext}
+     * @private
+     */
+    $context;
+
+    /**
+     * Stores the framing (rendering resolution).
+     * @type {Vector2}
+     * @private
+     */
+    $framing;
+
+    /**
+     * Stores the number of indices of the vertices positions of the sprites.
+     * @type {number}
+     * @private
+     */
+    $indices;
+
+    /**
+     * Stores the shader program attribute locations.
+     * @type {Map&lt;string, number>}
+     * @private
+     */
+    $locationsAttribute;
+
+    /**
+     * Stores the shader program uniform locations.
+     * @type {Map&lt;string, WebGLUniformLocation>}
+     * @private
+     */
+    $locationsUniform;
+
+    /**
+     * Stores the mapping between the texture sources and their uvmappings.
+     * @type {Map&lt;string, WebGLBuffer>}
+     * @private
+     */
+    $mappingBuffersUvs;
+
+    /**
+     * Stores the placeholder mask.
+     * @type {Mask}
+     * @private
+     */
+    $maskPlaceholder;
+
+    /**
+     * Stores the shader program.
+     * @type {WebGLProgram}
+     * @private
+     */
+    $program;
+
+    /**
+     * Stores the resized status.
+     * @type {boolean}
+     * @private
+     */
+    $resized;
+
+    /**
+     * Stores the ResizeObserver.
+     * @type {ResizeObserver}
+     * @private
+     */
+    $resizeObserver;
+
+    /**
+     * Stores the fragment shader.
+     * @type {WebGLShader}
+     * @private
+     */
+    $shaderFragment;
+
+    /**
+     * Stores the vertex shader.
+     * @type {WebGLShader}
+     * @private
+     */
+    $shaderVertex;
+
+    /**
+     * Stores the texture of the black texture source.
+     * @type {WebGLTexture}
+     * @private
+     */
+    $textureBlack;
+
+    /**
+     * Stores the texture of the placeholder texture source.
+     * @type {WebGLTexture}
+     * @private
+     */
+    $texturePlaceholder;
+
+    /**
+     * Creates a new render system.
+     * @param {object} $parameters The given parameters.
+     * @param {Vector3} [$parameters.$color] The rendering background color to use.
+     * @param {HTMLElement} $parameters.$container The container on which to attach the canvas.
+     * @param {Vector2} $parameters.$framing The framing (rendering resolution) to use.
+     */
+    constructor({$color = new Vector3(0, 0, 0), $container, $framing}) {
+
+        super();
+
+        this.$loseContext = this.$loseContext.bind(this);
+        this.$setFocus = this.$setFocus.bind(this);
+
+        this.$color = $color.clone();
+        this.$container = $container;
+        this.$framing = $framing.clone();
+
+        this.$resized = false;
+    }
+
+    /**
+     * Gets the key of the uvmapping from the given actor.
+     * @param {Actor} $actor The actor.
+     * @returns {string}
+     * @private
+     */
+    $getKeyMappingBuffersUvs($actor) {
+
+        return $actor.sprite.frameSourceSerialized + '@' + $actor.tilingSerialized;
+    }
+
+    /**
+     * Creates the uvmapping from the given sprite.
+     * @param {Actor} $actor The actor.
+     * @private
+     */
+    $createBufferUvsOnce($actor) {
+
+        if (this.$mappingBuffersUvs.has(this.$getKeyMappingBuffersUvs($actor)) === true) {
+
+            return;
+        }
+
+        const uMinimum = 0.5 - $actor.tiling.x / 2;
+        const uMaximum = 0.5 + $actor.tiling.x / 2;
+        const vMinimum = 0.5 - $actor.tiling.y / 2;
+        const vMaximum = 0.5 + $actor.tiling.y / 2;
+
+        const uvs = [
+
+            uMinimum, vMaximum,
+            uMinimum, vMinimum,
+            uMaximum, vMinimum,
+            uMaximum, vMaximum
+        ];
+
+        const bufferUvs = this.$context.createBuffer();
+        this.$context.bindBuffer(this.$context.ARRAY_BUFFER, bufferUvs);
+        this.$context.bufferData(this.$context.ARRAY_BUFFER, new Float32Array(uvs), this.$context.STATIC_DRAW);
+
+        this.$mappingBuffersUvs.set(this.$getKeyMappingBuffersUvs($actor), bufferUvs);
+    }
+
+    /**
+     * Creates the common vertices positions of the sprites.
+     * @private
+     */
+    $createBufferVertices() {
+
+        const vertices = [
+
+            -0.5, -0.5,
+            -0.5, 0.5,
+            0.5, 0.5,
+            0.5, -0.5
+        ];
+
+        const bufferVertices = this.$context.createBuffer();
+        this.$context.bindBuffer(this.$context.ARRAY_BUFFER, bufferVertices);
+        this.$context.bufferData(this.$context.ARRAY_BUFFER, new Float32Array(vertices), this.$context.STATIC_DRAW);
+
+        this.$bufferVertices = bufferVertices;
+    }
+
+    /**
+     * Creates the indices of the vertices positions of the sprites.
+     * @private
+     */
+    $createIndices() {
+
+        const indices = [
+
+            0,
+            1,
+            2,
+            3
+        ];
+
+        const bufferIndices = this.$context.createBuffer();
+        this.$context.bindBuffer(this.$context.ELEMENT_ARRAY_BUFFER, bufferIndices);
+        this.$context.bufferData(this.$context.ELEMENT_ARRAY_BUFFER, new Uint32Array(indices), this.$context.STATIC_DRAW);
+
+        this.$indices = indices.length;
+    }
+
+    /**
+     * Creates the attributes locations to use by the shader program.
+     * @param {WebGLProgram} $program The shader program.
+     * @param {typeof Shader} $shader The representation of the shader.
+     * @private
+     */
+    $createLocationsAttribute($program, $shader) {
+
+        Array.from($shader.attributes.keys()).forEach(($name) => {
+
+            this.$locationsAttribute.set($name, this.$context.getAttribLocation($program, $name));
+        });
+    }
+
+    /**
+     * Creates the uniform locations to use by the shader program.
+     * @param {WebGLProgram} $program The shader program.
+     * @param {typeof Shader} $shader The representation of the shader.
+     * @private
+     */
+    $createLocationsUniform($program, $shader) {
+
+        Array.from($shader.uniforms.keys()).forEach(($name) => {
+
+            this.$locationsUniform.set($name, this.$context.getUniformLocation($program, $name));
+        });
+    }
+
+    /**
+     * Creates a default mask.
+     * @returns {Mask}
+     * @private
+     */
+    $createMaskDefault() {
+
+        const sprite = new Sprite({
+
+            $sizeTarget: new Vector2(1, 1),
+            $texture: $DATA_URL_IMAGE_PNG_BASE64_PIXEL_BLACK
+        });
+
+        return new Mask(sprite);
+    }
+
+    /**
+     * Creates the shader program.
+     * @param {typeof Shader} $shader The representation of the shader.
+     * @private
+     */
+    $createProgram($shader) {
+
+        this.$shaderVertex = this.$context.createShader(this.$context.VERTEX_SHADER);
+        this.$context.shaderSource(this.$shaderVertex, $shader.sourceVertex);
+        this.$context.compileShader(this.$shaderVertex);
+
+        this.$shaderFragment = this.$context.createShader(this.$context.FRAGMENT_SHADER);
+        this.$context.shaderSource(this.$shaderFragment, $shader.sourceFragment);
+        this.$context.compileShader(this.$shaderFragment);
+
+        this.$program = this.$context.createProgram();
+        this.$context.attachShader(this.$program, this.$shaderVertex);
+        this.$context.attachShader(this.$program, this.$shaderFragment);
+        this.$context.linkProgram(this.$program);
+    }
+
+    /**
+     * Creates a texture from the given bitmap texture data.
+     * @param {ImageBitmap} $textureBitmap The bitmap texture data.
+     * @param {number} $unitTexture The target texture unit.
+     * @returns {WebGLTexture}
+     * @private
+     */
+    $createTexture($textureBitmap, $unitTexture) {
+
+        const texture = this.$context.createTexture();
+
+        this.$context.activeTexture($unitTexture);
+        this.$context.bindTexture(this.$context.TEXTURE_2D, texture);
+
+        this.$context.texParameteri(this.$context.TEXTURE_2D, this.$context.TEXTURE_MIN_FILTER, this.$context.NEAREST);
+        this.$context.texParameteri(this.$context.TEXTURE_2D, this.$context.TEXTURE_MAG_FILTER, this.$context.NEAREST);
+        this.$context.texParameteri(this.$context.TEXTURE_2D, this.$context.TEXTURE_WRAP_S, this.$context.CLAMP_TO_EDGE);
+        this.$context.texParameteri(this.$context.TEXTURE_2D, this.$context.TEXTURE_WRAP_T, this.$context.CLAMP_TO_EDGE);
+
+        this.$context.texImage2D(this.$context.TEXTURE_2D, 0, this.$context.RGBA, this.$context.RGBA, this.$context.UNSIGNED_BYTE, $textureBitmap);
+
+        return texture;
+    }
+
+    /**
+     * Creates a default texture (1 pixel texture).
+     * @param {Vector3} $color The texture color.
+     * @param {number} $unitTexture The target texture unit.
+     * @returns {WebGLTexture}
+     * @private
+     */
+    $createTextureDefault($color, $unitTexture) {
+
+        const texture = this.$context.createTexture();
+
+        this.$context.activeTexture(this.$context.TEXTURE0 + $unitTexture);
+        this.$context.bindTexture(this.$context.TEXTURE_2D, texture);
+        this.$context.texImage2D(this.$context.TEXTURE_2D, 0, this.$context.RGBA, 1, 1, 0, this.$context.RGBA, this.$context.UNSIGNED_BYTE, new Uint8Array([$color.x, $color.y, $color.z, 255]));
+
+        return texture;
+    }
+
+    /**
+     * Gets all the visible actors within the given boundaries (from bottom to top).
+     * @param {object} $parameters The given parameters.
+     * @param {AABB} $parameters.$boundaries The boundaries to check.
+     * @param {Stage} $parameters.$stage The stage.
+     * @returns {Array&lt;Actor>}
+     * @public
+     */
+    $getActorsVisible({$boundaries, $stage}) {
+
+        const actors = $stage.actors.filter(($actor) => {
+
+            if ($actor.hasSprite() === false) {
+
+                return false;
+            }
+
+            if ($actor.visible === false) {
+
+                return false;
+            }
+
+            const sizeSprite = $actor.sprite.sizeTarget.clone()
+            .multiply($actor.tiling);
+
+            const boundariesSprite = AABB
+            .fromSize(sizeSprite)
+            .translate($actor.translation);
+
+            const overlapX = AABB.overlapX($boundaries, boundariesSprite);
+
+            if (overlapX &lt;= 0) {
+
+                return false;
+            }
+
+            const overlapY = AABB.overlapY($boundaries, boundariesSprite);
+
+            if (overlapY &lt;= 0) {
+
+                return false;
+            }
+
+            return true;
+        });
+
+        actors.sort(($a, $b) => {
+
+            return $a.zIndex - $b.zIndex;
+        });
+
+        return actors;
+    }
+
+    /**
+     * Initiates the canvas element.
+     * @private
+     */
+    $initiateCanvas() {
+
+        this.$canvas = document.createElement('canvas');
+        this.$canvas.style.setProperty('width', '100%');
+        this.$canvas.style.setProperty('height', '100%');
+        this.$canvas.style.setProperty('display', 'block');
+        this.$canvas.style.setProperty('outline', '0');
+        this.$canvas.style.setProperty('image-rendering', 'pixelated');
+
+        this.$container.appendChild(this.$canvas);
+
+        this.$resize();
+
+        window.addEventListener(EVENT_TYPES.NATIVE.CLICK, this.$setFocus);
+    }
+
+    /**
+     * Initiates the canvas context.
+     * @private
+     */
+    $initiateContext() {
+
+        this.$context = this.$canvas.getContext(CONTEXT_TYPES.WEBGL2, {
+
+            'antialias': false
+        });
+
+        this.$context.frontFace(this.$context.CW);
+        this.$context.enable(this.$context.CULL_FACE);
+        this.$context.cullFace(this.$context.BACK);
+
+        this.$context.enable(this.$context.BLEND);
+        this.$context.blendFunc(this.$context.SRC_ALPHA, this.$context.ONE_MINUS_SRC_ALPHA);
+
+        this.$createProgram(Shader);
+
+        this.$context.useProgram(this.$program);
+
+        this.$createLocationsUniform(this.$program, Shader);
+        this.$createLocationsAttribute(this.$program, Shader);
+
+        this.$createBufferVertices();
+        this.$createIndices();
+
+        this.$maskPlaceholder = this.$createMaskDefault();
+
+        this.$texturePlaceholder = this.$createTextureDefault(new Vector3(127, 127, 127), SystemRender.UNIT_TEXTURE_1);
+        this.$textureBlack = this.$createTextureDefault(new Vector3(0, 0, 0), SystemRender.UNIT_TEXTURE_2);
+
+        window.addEventListener(EVENT_TYPES.NATIVE.BEFORE_UNLOAD, this.$loseContext);
+    }
+
+    /**
+     * Loads the texture from the given texture file content.
+     * @param {Response} $content The texture file content.
+     * @param {number} $unitTexture The target texture unit.
+     * @returns {Promise&lt;WebGLTexture>}
+     * @private
+     */
+    $loadTexture($content, $unitTexture) {
+
+        const promise = new Promise(($resolve) => {
+
+            $content.blob()
+            .then(($blob) => (createImageBitmap($blob)))
+            .then(($textureBitmap) => {
+
+                const texture = this.$createTexture($textureBitmap, $unitTexture);
+
+                $textureBitmap.close();
+
+                this.$cacheTextures.set($content.url, texture);
+
+                $resolve(texture);
+            });
+        });
+
+        return promise;
+    }
+
+    /**
+     * Loses the canvas context.
+     * @private
+     */
+    $loseContext() {
+
+        if (this.$context instanceof WebGL2RenderingContext === false) {
+
+            return;
+        }
+
+        if (this.$context.getExtension('WEBGL_lose_context') === null) {
+
+            return;
+        }
+
+        this.$context.getExtension('WEBGL_lose_context').loseContext();
+    }
+
+    /**
+     * Prepares the texture from the given texture source.
+     * @param {string} $texture The texture source.
+     * @param {number} $unitTexture The target texture unit.
+     * @private
+     */
+    $prepareTexture($texture, $unitTexture) {
+
+        if (this.$cacheTextures.has($texture) === true) {
+
+            return;
+        }
+
+        this.$cacheTextures.set($texture, undefined);
+
+        fetch($texture)
+        .then(($content) => (this.$loadTexture($content, $unitTexture)));
+    }
+
+    /**
+     * Resets the canvas.
+     * @param {number} $width The context viewport width.
+     * @param {number} $height The context viewport height.
+     * @private
+     */
+    $resetCanvas($width, $height) {
+
+        this.$context.clearColor(this.$color.x, this.$color.y, this.$color.z, 1);
+        this.$context.clearDepth(1);
+
+        this.$context.viewport(0, 0, $width, $height);
+        this.$context.clear(this.$context.COLOR_BUFFER_BIT | this.$context.DEPTH_BUFFER_BIT);
+    }
+
+    /**
+     * Resizes the rendering context.
+     * @private
+     */
+    $resize() {
+
+        const width = this.$framing.x;
+        const height = this.$framing.y;
+
+        const widthContext = Math.max(width, Math.floor(height * this.$canvas.clientWidth / this.$canvas.clientHeight));
+        const heightContext = Math.max(height, Math.floor(width * this.$canvas.clientHeight / this.$canvas.clientWidth));
+
+        this.$canvas.setAttribute('width', '' + Math.floor(widthContext / 2) * 2);
+        this.$canvas.setAttribute('height', '' + Math.floor(heightContext / 2) * 2);
+
+        this.$resized = true;
+    }
+
+    /**
+     * Sends an attribute to the shader program.
+     * @param {typeof Shader} $shader The representation of the shader.
+     * @param {string} $name The name of the attribute.
+     * @param {any} $value The value of the attribute.
+     * @private
+     */
+    $sendAttribute($shader, $name, $value) {
+
+        if ($shader.attributes.has($name) === false) {
+
+            return;
+        }
+
+        const type = $shader.attributes.get($name);
+
+        switch (type) {
+
+            case SHADER_PARAMETER_TYPES.VECTOR_2: {
+
+                this.$context.bindBuffer(this.$context.ARRAY_BUFFER, $value);
+                const location = this.$locationsAttribute.get($name);
+                this.$context.vertexAttribPointer(location, 2, this.$context.FLOAT, false, 0, 0);
+                this.$context.enableVertexAttribArray(location);
+
+                break;
+            }
+
+            case SHADER_PARAMETER_TYPES.VECTOR_3: {
+
+                this.$context.bindBuffer(this.$context.ARRAY_BUFFER, $value);
+                const location = this.$locationsAttribute.get($name);
+                this.$context.vertexAttribPointer(location, 3, this.$context.FLOAT, false, 0, 0);
+                this.$context.enableVertexAttribArray(location);
+
+                break;
+            }
+        }
+    }
+
+    /**
+     * Sends a uniform to the shader program.
+     * @param {typeof Shader} $shader The representation of the shader.
+     * @param {string} $name The name of the uniform.
+     * @param {any} $value The value of the uniform.
+     * @private
+     */
+    $sendUniform($shader, $name, $value) {
+
+        if ($shader.uniforms.has($name) === false) {
+
+            return;
+        }
+
+        const type = $shader.uniforms.get($name);
+
+        switch (type) {
+
+            case SHADER_PARAMETER_TYPES.BOOLEAN:
+            case SHADER_PARAMETER_TYPES.INTEGER:
+            case SHADER_PARAMETER_TYPES.SAMPLER_2D: {
+
+                this.$context.uniform1i(this.$locationsUniform.get($name), $value);
+
+                break;
+            }
+
+            case SHADER_PARAMETER_TYPES.ARRAY_BOOLEAN:
+            case SHADER_PARAMETER_TYPES.ARRAY_INTEGER: {
+
+                this.$context.uniform1iv(this.$locationsUniform.get($name), $value);
+
+                break;
+            }
+
+            case SHADER_PARAMETER_TYPES.FLOAT: {
+
+                this.$context.uniform1f(this.$locationsUniform.get($name), $value);
+
+                break;
+            }
+
+            case SHADER_PARAMETER_TYPES.ARRAY_FLOAT: {
+
+                this.$context.uniform1fv(this.$locationsUniform.get($name), $value);
+
+                break;
+            }
+
+            case SHADER_PARAMETER_TYPES.MATRIX_4:
+            case SHADER_PARAMETER_TYPES.ARRAY_MATRIX_4: {
+
+                this.$context.uniformMatrix4fv(this.$locationsUniform.get($name), false, $value);
+
+                break;
+            }
+
+            case SHADER_PARAMETER_TYPES.VECTOR_2:
+            case SHADER_PARAMETER_TYPES.ARRAY_VECTOR_2: {
+
+                this.$context.uniform2fv(this.$locationsUniform.get($name), $value);
+
+                break;
+            }
+
+            case SHADER_PARAMETER_TYPES.VECTOR_3:
+            case SHADER_PARAMETER_TYPES.ARRAY_VECTOR_3: {
+
+                this.$context.uniform3fv(this.$locationsUniform.get($name), $value);
+
+                break;
+            }
+        }
+    }
+
+    /**
+     * Sets the focus on the canvas element.
+     * @private
+     */
+    $setFocus() {
+
+        this.$canvas.setAttribute('tabindex', '0');
+        this.$canvas.focus();
+    }
+
+    /**
+     * Terminates the canvas.
+     * @private
+     */
+    $terminateCanvas() {
+
+        window.removeEventListener(EVENT_TYPES.NATIVE.CLICK, this.$setFocus);
+
+        this.$container.removeChild(this.$canvas);
+    }
+
+    /**
+     * Terminates the canvas context.
+     * @private
+     */
+    $terminateContext() {
+
+        window.removeEventListener(EVENT_TYPES.NATIVE.BEFORE_UNLOAD, this.$loseContext);
+
+        this.$context.deleteBuffer(this.$bufferVertices);
+
+        Array.from(this.$mappingBuffersUvs.values()).forEach(($buffer) => {
+
+            this.$context.deleteBuffer($buffer);
+        });
+
+        this.$context.deleteTexture(this.$textureBlack);
+        this.$context.deleteTexture(this.$texturePlaceholder);
+
+        this.$cacheTextures.forEach(($texture) => {
+
+            this.$context.deleteTexture($texture);
+        });
+
+        this.$context.deleteShader(this.$shaderFragment);
+        this.$context.deleteShader(this.$shaderVertex);
+
+        this.$context.deleteProgram(this.$program);
+
+        this.$context = undefined;
+    }
+
+    /**
+     * Checks the resized status.
+     * @returns {boolean}
+     * @public
+     */
+    checkResized() {
+
+        return this.$resized === true;
+    }
+
+    /**
+     * Gets the boundaries in the current stage from the framing (rendering resolution).
+     * @param {Stage} $stage The current stage.
+     * @returns {AABB}
+     * @public
+     */
+    getBoundariesFromFraming($stage) {
+
+        return AABB.fromSize(this.$framing).translate($stage.pointOfView.translation);
+    }
+
+    /**
+     * Gets the boundaries in the current stage from the screen.
+     * @param {Stage} $stage The current stage.
+     * @returns {AABB}
+     * @public
+     */
+    getBoundariesFromScreen($stage) {
+
+        return new AABB(
+
+            this.getTranslationFromScreen($stage, new Vector2(-1, 1)).ceil(),
+            this.getTranslationFromScreen($stage, new Vector2(1, -1)).floor()
+        );
+    }
+
+    /**
+     * Gets the position in the current stage from the given clipped position in the screen.
+     * @param {Stage} $stage The current stage.
+     * @param {Vector2} $vector The position in the screen (with values in [-1, 1] ranges).
+     * @returns {Vector2}
+     * @public
+     */
+    getTranslationFromScreen($stage, $vector) {
+
+        const width = this.$framing.x;
+        const height = this.$framing.y;
+
+        const widthContext = Math.max(width, Math.floor(height * this.$canvas.clientWidth / this.$canvas.clientHeight));
+        const heightContext = Math.max(height, Math.floor(width * this.$canvas.clientHeight / this.$canvas.clientWidth));
+
+        return new Vector2(
+
+            ($vector.x * widthContext / 2) + $stage.pointOfView.translation.x,
+            - ($vector.y * heightContext / 2) + $stage.pointOfView.translation.y
+        );
+    }
+
+    /**
+     * Checks if the system has loaded the given asset.
+     * @param {string} $asset The asset source.
+     * @returns {boolean}
+     * @public
+     */
+    hasAssetLoaded($asset) {
+
+        if (this.$initiated === false) {
+
+            this.initiate();
+        }
+
+        return this.$cacheTextures.has($asset) === true;
+    }
+
+    /**
+     * Loads the texture from the given texture file content.
+     * @param {Response} $content The texture file content.
+     * @returns {Promise&lt;WebGLTexture>}
+     * @public
+     */
+    loadTexture($content) {
+
+        if (this.$initiated === false) {
+
+            this.initiate();
+        }
+
+        if (this.$cacheTextures.has($content.url) === true) {
+
+            const promise = new Promise(($resolve) => {
+
+                const texture = this.$cacheTextures.get($content.url);
+
+                $resolve(texture);
+            });
+
+            return promise;
+        }
+
+        this.$cacheTextures.set($content.url, undefined);
+
+        return this.$loadTexture($content, this.$context.TEXTURE0 + SystemRender.UNIT_TEXTURE_0);
+    }
+
+    /**
+     * Called when the system is being initiated.
+     * @public
+     */
+    onInitiate() {
+
+        this.$cacheTextures = new Map();
+        this.$indices = 0;
+        this.$locationsAttribute = new Map();
+        this.$locationsUniform = new Map();
+        this.$mappingBuffersUvs = new Map();
+
+        this.$initiateCanvas();
+        this.$initiateContext();
+
+        this.$resizeObserver = new ResizeObserver(this.$resize.bind(this));
+        this.$resizeObserver.observe(this.$container);
+    }
+
+    /**
+     * Called when the system is being terminated.
+     * @returns {(undefined | Promise&lt;void>)}
+     * @public
+     */
+    onTerminate() {
+
+        this.$resizeObserver.disconnect();
+        this.$resizeObserver = undefined;
+        this.$resized = false;
+
+        this.$terminateContext();
+        this.$terminateCanvas();
+
+        return undefined;
+    }
+
+    /**
+     * Called when the system is being updated by one tick update.
+     * @param {object} $parameters The given parameters.
+     * @param {Stage} $parameters.$stage The stage on which to execute the system.
+     * @param {number} $parameters.$timetick The tick duration (in ms).
+     * @public
+     */
+    onTick({$stage, $timetick}) {
+
+        void $timetick;
+
+        this.$resetCanvas(this.$canvas.width, this.$canvas.height);
+
+        this.$sendUniform(Shader, Shader.UNIFORM_ASPECT, [this.$canvas.width, this.$canvas.height]);
+        this.$sendUniform(Shader, Shader.UNIFORM_TRANSLATION_POINT_OF_VIEW, [Math.floor($stage.pointOfView.translation.x), Math.floor($stage.pointOfView.translation.y)]);
+
+        this.$sendAttribute(Shader, Shader.ATTRIBUTE_VERTICES, this.$bufferVertices);
+
+        const boundariesViewport = AABB
+        .fromSize(new Vector2(this.$canvas.width, this.$canvas.height))
+        .translate($stage.pointOfView.translation);
+
+        const actors = this.$getActorsVisible({
+
+            $boundaries: boundariesViewport,
+            $stage: $stage
+        });
+
+        actors.forEach(($actor) => {
+
+            let mask = this.$maskPlaceholder;
+
+            if ($stage.hasMask($actor.mask) === true) {
+
+                mask = $stage.getMask($actor.mask);
+            }
+
+            this.$prepareTexture($actor.sprite.texture, this.$context.TEXTURE0 + SystemRender.UNIT_TEXTURE_1);
+            this.$prepareTexture(mask.sprite.texture, this.$context.TEXTURE0 + SystemRender.UNIT_TEXTURE_2);
+
+            let textureSprite = this.$texturePlaceholder;
+            let textureMask = this.$textureBlack;
+
+            if (this.$cacheTextures.has($actor.sprite.texture) === true) {
+
+                textureSprite = this.$cacheTextures.get($actor.sprite.texture);
+            }
+
+            if (this.$cacheTextures.has(mask.sprite.texture) === true) {
+
+                textureMask = this.$cacheTextures.get(mask.sprite.texture);
+            }
+
+            this.$context.activeTexture(this.$context.TEXTURE0 + SystemRender.UNIT_TEXTURE_1);
+            this.$context.bindTexture(this.$context.TEXTURE_2D, textureSprite);
+            this.$sendUniform(Shader, Shader.UNIFORM_TEXTURE_SPRITE, SystemRender.UNIT_TEXTURE_1);
+
+            this.$context.activeTexture(this.$context.TEXTURE0 + SystemRender.UNIT_TEXTURE_2);
+            this.$context.bindTexture(this.$context.TEXTURE_2D, textureMask);
+            this.$sendUniform(Shader, Shader.UNIFORM_TEXTURE_MASK, SystemRender.UNIT_TEXTURE_2);
+
+            this.$sendUniform(Shader, Shader.UNIFORM_FRAME_MINIMUM, [$actor.sprite.frameSource.minimum.x, $actor.sprite.frameSource.minimum.y]);
+            this.$sendUniform(Shader, Shader.UNIFORM_FRAME_MAXIMUM, [$actor.sprite.frameSource.maximum.x, $actor.sprite.frameSource.maximum.y]);
+
+            this.$sendUniform(Shader, Shader.UNIFORM_SIZE_SPRITE, [$actor.sprite.sizeTarget.x * $actor.tiling.x, $actor.sprite.sizeTarget.y * $actor.tiling.y]);
+            this.$sendUniform(Shader, Shader.UNIFORM_SIZE_MASK, [mask.sprite.sizeTarget.x, mask.sprite.sizeTarget.y]);
+
+            this.$sendUniform(Shader, Shader.UNIFORM_TRANSLATION_SPRITE, [Math.floor($actor.translation.x), Math.floor($actor.translation.y)]);
+            this.$sendUniform(Shader, Shader.UNIFORM_TRANSLATION_MASK, [Math.floor(mask.translation.x), Math.floor(mask.translation.y)]);
+
+            this.$createBufferUvsOnce($actor);
+            this.$sendAttribute(Shader, Shader.ATTRIBUTE_UVMAPPING_SPRITE, this.$mappingBuffersUvs.get(this.$getKeyMappingBuffersUvs($actor)));
+
+            this.$context.drawElements(this.$context.TRIANGLE_FAN, this.$indices, this.$context.UNSIGNED_INT, 0);
+        });
+
+        this.$resized = false;
+    }
+
+    /**
+     * Gets all the visible actors at the given position (from top to bottom).
+     * @param {object} $parameters The given parameters.
+     * @param {Vector2} $parameters.$position The position to use.
+     * @param {Stage} $parameters.$stage The stage.
+     * @returns {Array&lt;Actor>}
+     * @public
+     */
+    raycast({$position, $stage}) {
+
+        const boundariesRay = AABB
+        .fromSize(new Vector2(0, 0))
+        .translate($position);
+
+        const actors = this.$getActorsVisible({
+
+            $boundaries: boundariesRay,
+            $stage: $stage
+        });
+
+        return actors.reverse();
+    }
+
+    /**
+     * Removes the native pointer display.
+     * @public
+     */
+    removePointerNative() {
+
+        if (this.$initiated === false) {
+
+            this.initiate();
+        }
+
+        this.$canvas.style.setProperty('cursor', 'none');
+    }
+
+    /**
+     * Sets the rendering background color.
+     * @param {Vector3} $color The rendering background color to set.
+     * @public
+     */
+    setColor($color) {
+
+        this.$color = $color;
+    }
+
+    /**
+     * Sets the framing (rendering resolution).
+     * @param {Vector2} $framing The framing (rendering resolution) to set.
+     * @public
+     */
+    setFraming($framing) {
+
+        this.$framing = $framing.clone();
+
+        this.$resize();
+    }
+}
+
+export {
+
+    SystemRender
+};
+
+export default SystemRender;
+</code></pre>
+        </article>
+    </section>
+
+
+
+
+    
+    
+</div>
+
+<br class="clear">
+
+<footer>
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Fri Jun 12 2026 08:14:22 GMT+0000 (Coordinated Universal Time) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+</footer>
+
+<script>prettyPrint();</script>
+<script src="scripts/polyfill.js"></script>
+<script src="scripts/linenumber.js"></script>
+
+<script src="scripts/search.js" defer></script>
+
+
+
+</body>
+</html>
