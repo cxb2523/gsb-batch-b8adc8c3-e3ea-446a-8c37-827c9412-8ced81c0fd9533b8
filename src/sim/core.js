@@ -13,8 +13,16 @@
   const GROUND_Y_RATIO = 0.78;
   const GROUND_Y = WORLD_H * GROUND_Y_RATIO;
   const FIXED_DT = 1 / 60;
-  const MP_MAX_TICKS = 7200;
+  const FIXED_TICKS_PER_SEC = 60;
+  const MP_MAX_TICKS = 7200; // 120 s round cap at the fixed 60 Hz tick rate
   const MP_RAMP_DURATION_SEC = 120;
+  // M5: Versus trap cooldown scale. The versus round reuses the "hard"
+  // pacing from the Hero difficulty table (0.75x of the shared spawn
+  // interval) as an explicit, mode-owned config value so recording and
+  // playback resolve the exact same duration regardless of the hero
+  // difficulty selection left over on the start screen.
+  const MP_TRAP_COOLDOWN_SCALE = 0.75;
+  const TRAP_KINDS = Object.freeze(['pit', 'bush', 'enemy']);
 
   const RL_NET_SIZES = [21, 64, 64, 5];
   const RL_ACTION_HOLD_MS = [0, 17, 100, 200, 320];
@@ -136,8 +144,13 @@
       allowHumanJump: true,
       useRlRunner: false,
       defaultHeroDiff: 'hard',
+      cooldownScale: MP_TRAP_COOLDOWN_SCALE,
       rampDurationSec: MP_RAMP_DURATION_SEC,
       maxTicks: MP_MAX_TICKS,
+      scoreLabel: 'SCORE ',
+      endScoreLabel: 'Score',
+      bestLabel: 'BEST ROUND',
+      endBestLabel: 'Best Round',
       endTitle: 'ROUND OVER',
       causeLabels: {
         pit: 'Tumbled into a pit!',
@@ -159,16 +172,58 @@
     return 55 - Math.min(25, mult * 8);
   }
 
+  // ── Unified frame-exact trap cooldown (M5) ─────────────────────────────────
+  //
+  // All trap-placing modes (Hero defense and two-player Versus) share this
+  // single cooldown contract. Time is counted in fixed 60 Hz simulation
+  // ticks (integers), never wall-clock milliseconds:
+  //   * totalTicks  = full cooldown length charged at placement time;
+  //   * remainingTicks = ticks still locked; 0 means placeable RIGHT NOW;
+  //   * every fixed step advances the clock by exactly one tick, so the
+  //     zero frame is observable in the same step that emits cooldownReady
+  //     and the next placement is accepted without an extra frame;
+  //   * placement is an atomic check-and-charge, so two presses handled in
+  //     the same tick (keyboard repeat is filtered upstream; two distinct
+  //     entry paths can still race) can never charge the cooldown twice or
+  //     spawn two traps.
+  // Classic Escape (villain) has no player traps (its obstacles auto-spawn),
+  // but it uses the identical config/helper path if a trap is ever driven.
+  function computeTrapCooldownTicks(speedMult, cooldownScale){
+    const scale = Number.isFinite(cooldownScale) && cooldownScale > 0 ? cooldownScale : BASE_MODE.cooldownScale;
+    return Math.max(1, Math.round(getBaseSpawnInterval(speedMult) * scale));
+  }
+
+  function chargeTrapCooldown(state, totalTicks){
+    const ticks = Math.max(1, Math.round(Number(totalTicks) || 1));
+    state.heroCooldownTotal = ticks;
+    state.heroCooldownRemaining = ticks;
+    return ticks;
+  }
+
+  function advanceTrapCooldown(state){
+    if(state.heroCooldownRemaining > 0){
+      state.heroCooldownRemaining -= 1;
+    }
+    return state.heroCooldownRemaining;
+  }
+
+  function trapCooldownReady(state){
+    return state.heroCooldownRemaining === 0;
+  }
+
   function resolveModeConfig(modeKey, heroDiff){
     const key = MODES[modeKey] ? modeKey : 'villain';
     const base = Object.assign({}, BASE_MODE, MODES[key]);
-    if(base.showSpawnControls){
+    if(key === 'hero'){
       const effDiff = (heroDiff && HERO_DIFFICULTIES[heroDiff]) ? heroDiff : (base.defaultHeroDiff || 'normal');
       const diffCfg = HERO_DIFFICULTIES[effDiff] || HERO_DIFFICULTIES.normal;
       base.cooldownScale = diffCfg.cooldownScale;
       base.bestLabel = 'MIN HAVOC (' + diffCfg.label + ')';
       base.endBestLabel = 'Min Havoc (' + diffCfg.label + ')';
     }
+    // multiplayer keeps the explicit cooldownScale/labels declared in
+    // MODES.multiplayer; villain keeps BASE defaults. No cross-mode leakage
+    // from the currently selected Hero difficulty.
     return base;
   }
 
@@ -305,15 +360,44 @@
       else spawnBush();
     }
 
+    function isValidTrapKind(kind){
+      return kind === 'pit' || kind === 'bush' || kind === 'enemy';
+    }
+
+    function canPlaceTrap(kind){
+      return state.gameState === 'playing'
+        && activeMode.showSpawnControls === true
+        && isValidTrapKind(kind)
+        && trapCooldownReady(state);
+    }
+
+    function getCooldownState(){
+      const total = state.heroCooldownTotal;
+      const remaining = state.heroCooldownRemaining;
+      return {
+        modeKey: state.modeKey,
+        totalTicks: total >>> 0,
+        remainingTicks: remaining >>> 0,
+        ready: remaining === 0,
+        progress: total > 0 ? Math.min(1, Math.max(0, 1 - remaining / total)) : 1,
+        totalSec: Number((total * FIXED_DT).toFixed(6)),
+        remainingSec: Number((remaining * FIXED_DT).toFixed(6)),
+        scale: activeMode.cooldownScale
+      };
+    }
+
     function triggerHeroSpawn(kind, events){
       if(state.gameState !== 'playing' || !activeMode.showSpawnControls) return false;
-      if(state.heroCooldownRemaining > 0) return false;
+      // Atomic ready gate: the very same synchronous call that charges the
+      // cooldown makes every immediate follow-up press fail until the
+      // clock reaches zero again.
+      if(!trapCooldownReady(state)) return false;
       if(kind === 'pit') spawnPit();
       else if(kind === 'bush') spawnBush();
       else if(kind === 'enemy') spawnEnemy();
       else return false;
-      state.heroCooldownTotal = Math.round(getBaseSpawnInterval(state.speedMult) * activeMode.cooldownScale);
-      state.heroCooldownRemaining = state.heroCooldownTotal;
+      const totalTicks = computeTrapCooldownTicks(state.speedMult, activeMode.cooldownScale);
+      chargeTrapCooldown(state, totalTicks);
       if(events) events.push('spawnTrap');
       return true;
     }
@@ -350,8 +434,11 @@
           spawnObstacle();
         }
       } else if(state.heroCooldownRemaining > 0){
-        state.heroCooldownRemaining = Math.max(0, state.heroCooldownRemaining - dt * 60);
-        events.push(state.heroCooldownRemaining === 0 ? 'cooldownReady' : 'cooldownUpdate');
+        // One integer tick per fixed step. When this advance reaches zero
+        // the ready event is emitted within THIS step; state is already
+        // placeable for any input handled before the next step.
+        const remaining = advanceTrapCooldown(state);
+        events.push(remaining === 0 ? 'cooldownReady' : 'cooldownUpdate');
       }
 
       if(activeMode.useRlRunner){
@@ -507,6 +594,8 @@
       startJump,
       endJump,
       triggerHeroSpawn,
+      canPlaceTrap,
+      getCooldownState,
       getSnapshot
     };
   }
@@ -518,8 +607,11 @@
     GROUND_Y_RATIO,
     GROUND_Y,
     FIXED_DT,
+    FIXED_TICKS_PER_SEC,
     MP_MAX_TICKS,
     MP_RAMP_DURATION_SEC,
+    MP_TRAP_COOLDOWN_SCALE,
+    TRAP_KINDS,
     RL_NET_SIZES,
     RL_ACTION_HOLD_MS,
     RL_FRAME_SKIP,
@@ -532,6 +624,10 @@
     rlForward,
     createPrng,
     getBaseSpawnInterval,
+    computeTrapCooldownTicks,
+    chargeTrapCooldown,
+    advanceTrapCooldown,
+    trapCooldownReady,
     resolveModeConfig,
     createSim
   };

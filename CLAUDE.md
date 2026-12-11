@@ -1,6 +1,6 @@
 # Claude Code — Project Memory
 <!-- DYNAMIC FILE — updated automatically by Claude as durable lessons emerge -->
-<!-- Last updated: 2026-07-07 20:47 IST -->
+<!-- Last updated: 2026-12-12 (M5: three modes, unified cooldown, Versus replay) -->
 
 ## Session Start (Mandatory)
 Before planning or coding in any session:
@@ -13,11 +13,11 @@ Before planning or coding in any session:
 
 ## Project Context
 <!-- Summarized from docs/ai/project-overview.md — keep in sync -->
-- **Purpose**: Spike Sprint — a single-file, browser-based endless runner game (procedurally drawn character, enemies, bushes, spiked barrel chaser)
-- **Stack**: Vanilla JavaScript (ES6+), HTML5 Canvas 2D API, no frameworks or build tools
-- **Architecture**: Single `index.html` with a `requestAnimationFrame` game loop; state machine (start/playing/over); canvas-scale-based 2x zoom
-- **Key directories**: `index.html` (the game), `docs/screenshots/` (gameplay images), `docs/ai/` (project memory)
-- **Commands**: No build/lint/test tooling — open `index.html` directly in a browser; CI runs a Playwright smoke test on push
+- **Purpose**: Spike Sprint — a browser-based, canvas 2D parkour game with three modes (Classic Escape / Hero trap-defense with 4 difficulties + embedded DQN bot / two-player same-screen Versus with a 120 s timeout round)
+- **Stack**: Vanilla JavaScript (ES6+), HTML5 Canvas 2D API, no runtime dependencies
+- **Architecture**: Canonical sources under `src/` (`template.html` shell + `sim/core.js` pure fixed-timestep sim + `sim/replay.js` + `storage/replays.js` + `bridge/contract.js`); `node scripts/build.js` inlines them into the self-contained `index.html` (byte-reproducible). The rAF loop uses a 60 Hz fixed accumulator; the same pure sim drives Node tests and deterministic replays
+- **Key directories**: `src/` (edit here, then rebuild), `index.html` (built artifact + what browsers/Playwright load), `tests/run_m*.js` (zero-dep Node suites; M3/M4/M5 are current), `docs/ai/` (project memory)
+- **Commands**: `node scripts/build.js`; run suites with `node tests/run_m5_s1_cooldown_versus_replay.js`, `node tests/run_m3_s1_pure_sim.js`, `node tests/run_m4_s1_replay_engine.js`, `node tests/run_m4_s2_replay_ui_storage.js`, `node tests/run_v2_6_regressions.js` (Node at `C:\Program Files\nodejs`; add to PATH in Git Bash). No lint/typecheck tooling; CI runs a Playwright smoke test
 
 ## Core Rules
 - Smallest sensible modular unit per responsibility

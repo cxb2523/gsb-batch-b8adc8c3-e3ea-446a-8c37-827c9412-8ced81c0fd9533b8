@@ -1,8 +1,9 @@
-# CI workflow — Playwright smoke test for Spike Sprint (static HTML/CSS/JS game)
-# This project has no build step, no package manager, and no server —
-# a single self-contained index.html file. CI verifies the game loads
-# without console errors and core gameplay logic (score, jump, collisions,
-# high score) behaves correctly using a headless browser.
+# CI workflow — Playwright smoke + M5 cooldown regression for Spike Sprint
+# Static vanilla JS/Canvas game. The canonical sources live in src/ and
+# scripts/build.js inlines them into the committed self-contained index.html.
+# CI first proves the artifact is reproducible from src/, then drives the
+# real page in headless Chromium (load errors, three modes, score, jump,
+# and the frame-exact Versus trap cooldown contract).
 # Docs: https://docs.github.com/en/actions
 
 name: CI
@@ -17,13 +18,23 @@ permissions:
   contents: read
 
 jobs:
-  playwright-smoke-test:
-    name: Playwright Smoke Test
+  build-and-smoke:
+    name: Build Reproducibility & Playwright Smoke
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build index.html from src/ and verify reproducibility
+        run: |
+          node scripts/build.js
+          git diff --exit-code -- index.html
 
       - name: Setup Python
         uses: actions/setup-python@v7
@@ -35,45 +46,99 @@ jobs:
           pip install playwright
           playwright install --with-deps chromium
 
-      - name: Run smoke test
+      - name: Run smoke & M5 cooldown test
         run: |
           cat > smoke_test.py << 'EOF'
-          import asyncio, sys
+          import asyncio, os, sys
           from playwright.async_api import async_playwright
+
+          INDEX_URL = os.environ.get(
+              "SPIKE_INDEX_URL",
+              "file://" + __file__.replace("smoke_test.py", "index.html"),
+          )
+
+          async def assert_cd_state(page, btn_id, aria_expected, cooling_expected):
+              aria = await page.get_attribute(f"#{btn_id}", "aria-disabled")
+              cooling = await page.get_attribute(f"#{btn_id}", "class")
+              assert aria == ("true" if aria_expected else "false"), (btn_id, aria)
+              assert ("cooling" in (cooling or "")) == cooling_expected, (btn_id, cooling)
 
           async def run_test():
               errors = []
               async with async_playwright() as p:
                   browser = await p.chromium.launch()
-                  page = await browser.new_page(viewport={"width": 1280, "height": 720})
+                  page = await browser.new_page(viewport={"width": 1280, "height": 860})
                   page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
                   page.on("pageerror", lambda exc: errors.append(str(exc)))
 
-                  await page.goto("file://" + __file__.replace("smoke_test.py", "index.html"))
-                  await page.wait_for_timeout(300)
+                  await page.goto(INDEX_URL)
+                  await page.wait_for_timeout(400)
 
-                  start_visible = await page.is_visible("#startScreen")
-                  assert start_visible, "Start screen did not render"
+                  # Start screen renders with all three modes and the Versus tab.
+                  assert await page.is_visible("#startScreen"), "Start screen did not render"
+                  for btn in ("#playVillainBtn", "#playHeroBtn", "#playMultiplayerBtn"):
+                      assert await page.is_visible(btn), f"Missing mode button {btn}"
+                  buckets = await page.eval_on_selector_all(
+                      ".score-tab", "els => els.map(e => e.dataset.bucket)"
+                  )
+                  assert "multiplayer" in buckets, f"Missing VERSUS score tab: {buckets}"
 
-                  await page.click("#startBtn")
+                  # --- Classic Escape: score accrues and Space jumps ---
+                  await page.click("#playVillainBtn")
                   await page.wait_for_timeout(1200)
-
                   hud_1 = await page.text_content("#hud")
                   await page.wait_for_timeout(1000)
                   hud_2 = await page.text_content("#hud")
-                  assert int(hud_2) >= int(hud_1), "Score did not increase over time"
-
-                  await page.mouse.down()
+                  assert int(hud_2.strip()) >= int(hud_1.strip()), "Score did not increase over time"
+                  await page.keyboard.press("Space")
                   await page.wait_for_timeout(150)
-                  await page.mouse.up()
-                  await page.wait_for_timeout(500)
+                  await page.wait_for_timeout(400)
+
+                  # --- Versus: 120 s countdown + frame-exact shared cooldown ---
+                  await page.goto(INDEX_URL)
+                  await page.wait_for_timeout(300)
+                  await page.click("#playMultiplayerBtn")
+                  await page.wait_for_timeout(300)
+                  time_tag = (await page.text_content("#timeTag")).strip()
+                  assert time_tag.startswith("ROUND 02:00"), f"Bad round countdown: {time_tag}"
+                  assert await page.is_visible("#heroControls"), "Trap controls hidden in Versus"
+
+                  # Key 1 places PIT and immediately locks all three buttons.
+                  await page.keyboard.press("1")
+                  await page.wait_for_timeout(60)
+                  await assert_cd_state(page, "spawnPitBtn", True, True)
+                  await assert_cd_state(page, "spawnBushBtn", True, True)
+                  await assert_cd_state(page, "spawnHeroBtn", True, True)
+
+                  # Rapid double press during cooldown must not leak.
+                  await page.keyboard.press("2")
+                  await page.keyboard.press("2")
+                  await page.wait_for_timeout(60)
+                  await assert_cd_state(page, "spawnBushBtn", True, True)
+
+                  # The zero frame restores availability (poll the ~35-frame CD).
+                  ready = False
+                  for _ in range(40):
+                      aria = await page.get_attribute("#spawnPitBtn", "aria-disabled")
+                      cls = await page.get_attribute("#spawnPitBtn", "class") or ""
+                      if aria == "false" and "cooling" not in cls:
+                          ready = True
+                          break
+                      await page.wait_for_timeout(80)
+                  assert ready, "Cooldown did not restore on the zero frame"
+
+                  # Immediate placement on the ready frame works (Key 3).
+                  await page.keyboard.press("3")
+                  await page.wait_for_timeout(80)
+                  await assert_cd_state(page, "spawnHeroBtn", True, True)
 
                   await browser.close()
 
                   if errors:
                       print("Console/page errors detected:", errors)
                       sys.exit(1)
-                  print("Smoke test passed: no console errors, start screen renders, score increments, jump works.")
+                  print("Smoke + M5 cooldown test passed: 3 modes, score/jump, Versus countdown, "
+                        "atomic cooldown gating, zero-frame readiness.")
 
           asyncio.run(run_test())
           EOF

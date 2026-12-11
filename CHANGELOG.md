@@ -34,6 +34,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), version
 
 ## [Unreleased]
 
+### Added — M5: Three-Mode Cooldown Consistency & Local Versus (2026-12-12)
+- **Third playable mode — PLAY VERSUS · 2 PLAYERS** on the start screen: P1 runs with Space / tap / click, P2 places Pit/Bush/Purple Hero traps with keys `1`/`2`/`3` (also `Digit1-3` and Numpad aliases) or the on-screen buttons, on one shared screen. The round has the fixed **120 s / 7,200-tick** cap and ends with a `timeout` adjudication (`ROUND OVER` + "Survived the full 120 seconds!" flavor); RESTART immediately starts a pristine round.
+- **Unified frame-exact trap cooldown contract** in the pure sim (`computeTrapCooldownTicks` / `chargeTrapCooldown` / `advanceTrapCooldown`): integer 60 Hz ticks, `remaining`/`total`/`ready` always consistent; the zero frame emits `cooldownReady` and accepts the next placement with no extra frame; placement is an atomic check-and-charge so same-tick rapid presses can never spawn twice or charge the cooldown twice. The HUD bar, `aria-disabled`, cooling class and ready flash are pure renders of the sim clock and re-sync after every input and every animation frame.
+- **Mode-owned configuration via `resolveModeConfig`**: Versus uses its explicit `0.75` Hard-pace cooldown scale and `SCORE` / `BEST ROUND` labels; the UI no longer builds a divergent config from a leftover Hero difficulty.
+- **Multiplayer replay support**: the replay codec now validates `multiplayer` mode and `timeout` cause; a recorded Versus match with many placements, full cooldown waits and the timeout ending plays back with identical trap timing, cooldown progression and final snapshot (bit-exact `verifyReplay`). Hero/Versus replays show the read-only cooldown bar during playback. Repeated verification/playback retains no per-run state and per-step cost stays bounded by on-screen entities (verified over 7,200 ticks and 50 replays).
+- **VERSUS · 2P leaderboard tab** with Top Scores / Longest Runs, names and WATCH replay entries; session best tracks `Best Round`.
+- Restored the missing `src/bridge/contract.js` source (recovered from the inlined build) so `node scripts/build.js` works and is byte-reproducible; rebuilt `index.html`.
+- New zero-dependency regression suite `tests/run_m5_s1_cooldown_versus_replay.js` (10 checks, all passing) plus real-Chromium CDP verification with zero console/page errors.
+
 ### Fixed
 - Enforce WebSocket `maxPayload`, `maxRooms` (`SERVER_BUSY`), and terminal room eviction in `server/ws_private_server.js` (#8).
 - Fix `tests/run_m4_s3_bridge_contract.js` VM hostile-getter definition and update `tests/run_m3_s1_pure_sim.js` for post-M4-S2 deduplication & warning-first budget (#7).

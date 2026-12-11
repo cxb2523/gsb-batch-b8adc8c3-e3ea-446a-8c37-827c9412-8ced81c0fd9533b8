@@ -42,6 +42,11 @@
     padding:10px 12px;border-radius:10px;min-width:236px;box-sizing:border-box;}
   .villain-card{background:rgba(20,16,42,0.72);border:2px solid rgba(255,204,0,0.45);}
   .hero-card{background:rgba(16,44,14,0.78);border:2px solid #7fc453;box-shadow:0 0 0 1px rgba(36,92,24,0.6);}
+  .versus-card{background:rgba(58,20,10,0.80);border:2px solid #ff8a3d;box-shadow:0 0 0 1px rgba(180,80,20,0.6);}
+  #playMultiplayerBtn{background:#ff8a3d;border-color:#7a2e0c;box-shadow:3px 3px 0 #7a2e0c;}
+  #playMultiplayerBtn:active{box-shadow:1px 1px 0 #7a2e0c;}
+  #playMultiplayerBtn .mode-btn-sub{color:#3d1605;}
+  .score-tab.versus-tab.active{background:#ff8a3d;color:#1a0e05;border-color:#fff;}
   .hero-diff-heading{font-size:10px;font-weight:bold;letter-spacing:1px;color:#b8ef96;margin-top:2px;text-transform:uppercase;}
   #heroDiffBar{display:flex;gap:5px;justify-content:center;flex-wrap:wrap;}
   .diff-pill{margin-top:0;padding:4px 8px;font-size:11px;font-weight:bold;background:rgba(11,15,46,0.88);
@@ -355,6 +360,12 @@
         <button type="button" id="diffInsane" class="diff-pill" data-diff="insane">INSANE</button>
       </div>
     </div>
+    <div class="mode-card versus-card">
+      <button id="playMultiplayerBtn" class="mode-btn" aria-label="Play two-player same-screen versus, 120 second round">
+        <span class="mode-btn-title">PLAY VERSUS &middot; 2 PLAYERS</span>
+        <span class="mode-btn-sub">P1: Space / tap runs &middot; P2: keys 1 / 2 / 3 set traps &middot; 120s round</span>
+      </button>
+    </div>
   </div>
   <button type="button" id="openScoresStartBtn">TOP 10 SCORES</button>
 </div>
@@ -395,6 +406,7 @@
       <button type="button" class="score-tab hero-tab" data-bucket="hero_normal">HERO &middot; NORMAL</button>
       <button type="button" class="score-tab hero-tab" data-bucket="hero_hard">HERO &middot; HARD</button>
       <button type="button" class="score-tab hero-tab" data-bucket="hero_insane">HERO &middot; INSANE</button>
+      <button type="button" class="score-tab versus-tab" data-bucket="multiplayer">VERSUS &middot; 2P</button>
     </div>
     <div class="score-sort-bar">
       <button type="button" id="sortByScoreBtn" class="score-sort-btn active">TOP SCORES</button>
@@ -661,6 +673,7 @@ let currentHeroDiff = 'normal';
 let activeMode = { ...BASE_MODE };
 const sessionBest = {
   villain: 0,
+  multiplayer: 0,
   hero: { easy: Infinity, normal: Infinity, hard: Infinity, insane: Infinity }
 };
 
@@ -841,12 +854,15 @@ function triggerHeroSpawn(kindOrFn){
   const kind = typeof kindOrFn === 'string' ? kindOrFn : null;
   if(!kind) return false;
   primeAudio();
+  // The recorder/sim owns the authoritative frame-exact gate. A rejected
+  // press still goes through sync + UI refresh so the bar, aria state and
+  // real availability can never drift apart (e.g. a second same-tick press
+  // or an input landing between fixed steps).
   const ok = activeRecorder.triggerHeroSpawn(kind);
-  if(!ok) return false;
   syncFromSim();
-  sfxSpawnTrap();
   updateHeroCooldownUI(false);
-  return true;
+  if(ok) sfxSpawnTrap();
+  return ok;
 }
 
 function resetGame(seedOpt){
@@ -884,8 +900,12 @@ function stepActiveSim(){
       else if(code === E.CLEAR_HELD){ activeSim.state.jumpKeyDown = false; }
       activeReplayEvIdx++;
     }
+    syncFromSim();
+    // Replay mirrors the recorded cooldown clock frame-for-frame; refresh the
+    // bar immediately after applying this tick's inputs as well as after the
+    // step's cooldown events below.
+    if(activeMode.showSpawnControls) updateHeroCooldownUI(false);
     if(activeSim.state.simTicks >= activeReplayFinalTick){
-      syncFromSim();
       endGame(activeSim.state.stopCause || 'cap');
       return;
     }
@@ -979,7 +999,7 @@ function updateLastRunName(newName){
 
 // ── Top 10 Leaderboard (localStorage with safe in-memory fallback) ──────────
 const SCORE_STORAGE_KEY = 'spike_sprint_scores_v1';
-const SCORE_BUCKETS = ['villain', 'hero_easy', 'hero_normal', 'hero_hard', 'hero_insane'];
+const SCORE_BUCKETS = ['villain', 'hero_easy', 'hero_normal', 'hero_hard', 'hero_insane', 'multiplayer'];
 let _memoryScores = null;
 
 function createEmptyScoreStore(){
@@ -1463,7 +1483,16 @@ function drawHUD(){
   const bestStr = Number.isFinite(bestVal) ? String(Math.floor(bestVal)).padStart(5,'0') : '-----';
   document.getElementById('hud').textContent = activeMode.scoreLabel + String(Math.floor(score)).padStart(5,'0');
   document.getElementById('speedTag').textContent = 'SPEED x' + speedMult.toFixed(2);
-  document.getElementById('timeTag').textContent = 'TIME ' + formatDuration(elapsed);
+  if(currentModeKey === 'multiplayer'){
+    // Countdown derived from the same integer tick clock that ends the round
+    // at MP_MAX_TICKS, so the HUD reaches 00:00 on exactly the timeout frame.
+    const roundTicks = SpikeSprintSim.MP_MAX_TICKS || 7200;
+    const remainTicks = Math.max(0, roundTicks - simTicks);
+    const remainSec = Math.ceil(remainTicks / (SpikeSprintSim.FIXED_TICKS_PER_SEC || 60));
+    document.getElementById('timeTag').textContent = 'ROUND ' + formatDuration(remainSec);
+  } else {
+    document.getElementById('timeTag').textContent = 'TIME ' + formatDuration(elapsed);
+  }
   document.getElementById('highScoreTag').textContent = activeMode.bestLabel + ': ' + bestStr;
 }
 
@@ -1504,7 +1533,13 @@ function loop(now){
   drawBarrel();
   drawPlayer();
   ctx.restore();
-  if(gameState==='playing') drawHUD();
+  if(gameState==='playing'){
+    drawHUD();
+    // The cooldown bar is a pure render of the sim's integer clock. Refresh
+    // it every animation frame so batched fixed steps / missed event ticks
+    // can never leave the bar ahead of or behind real availability.
+    if(activeMode && activeMode.showSpawnControls) updateHeroCooldownUI(false);
+  }
   requestAnimationFrame(loop);
 }
 
@@ -1603,7 +1638,11 @@ function startReplay(decoded){
   _lastFocusedEl = null;
   document.getElementById('startScreen').style.display = 'none';
   document.getElementById('gameOverScreen').style.display = 'none';
-  heroControlsEl.style.display = 'none';
+  // In Hero/Versus replays keep the trap bar visible (read-only: every input
+  // entry point is locked while isReplaying) so the recorded cooldown
+  // progression is visible frame-for-frame alongside trap appearances.
+  heroControlsEl.style.display = activeMode.showSpawnControls ? 'flex' : 'none';
+  updateHeroCooldownUI(false);
   exitBtn.style.display = 'flex';
   const badge = document.getElementById('replayBadge');
   if(badge) badge.style.display = 'flex';
@@ -1708,11 +1747,23 @@ window.addEventListener('keydown', e=>{
   if(e.repeat) return;
   if(e.code==='Space'){ e.preventDefault(); if(activeMode.allowHumanJump) startJump(); }
   if(activeMode.showSpawnControls && gameState==='playing'){
-    if(e.key==='1'){ e.preventDefault(); triggerHeroSpawn('pit'); }
-    else if(e.key==='2'){ e.preventDefault(); triggerHeroSpawn('bush'); }
-    else if(e.key==='3'){ e.preventDefault(); triggerHeroSpawn('enemy'); }
+    const trapKind = trapKindFromKeyEvent(e);
+    if(trapKind){ e.preventDefault(); triggerHeroSpawn(trapKind); }
   }
 });
+
+// Map the three trap hotkeys (main row digits, digit codes and numpad) to
+// the authoritative sim kind. Kept in one place so keyboard, on-screen
+// buttons and replay input all share the same kind vocabulary.
+function trapKindFromKeyEvent(e){
+  if(!e) return null;
+  const key = typeof e.key === 'string' ? e.key : '';
+  const code = typeof e.code === 'string' ? e.code : '';
+  if(key === '1' || code === 'Digit1' || code === 'Numpad1') return 'pit';
+  if(key === '2' || code === 'Digit2' || code === 'Numpad2') return 'bush';
+  if(key === '3' || code === 'Digit3' || code === 'Numpad3') return 'enemy';
+  return null;
+}
 window.addEventListener('keyup', e=>{
   if(getActiveModal() || gameState !== 'playing') return;
   if(e.code==='Space'){ e.preventDefault(); if(activeMode.allowHumanJump) endJump(); }
@@ -1823,16 +1874,10 @@ document.querySelectorAll('.score-tab').forEach(btn=>{
 
 function startGame(modeKey, seedOpt){
   currentModeKey = MODES[modeKey] ? modeKey : 'villain';
-  const diffCfg = currentModeKey === 'hero' ? (HERO_DIFFICULTIES[currentHeroDiff] || HERO_DIFFICULTIES.normal) : null;
-  activeMode = diffCfg
-    ? {
-        ...BASE_MODE,
-        ...MODES[currentModeKey],
-        cooldownScale: diffCfg.cooldownScale,
-        bestLabel: 'MIN HAVOC (' + diffCfg.label + ')',
-        endBestLabel: 'Min Havoc (' + diffCfg.label + ')'
-      }
-    : { ...BASE_MODE, ...MODES[currentModeKey] };
+  // Single source of truth for mode tuning (cooldown scale, labels, round
+  // cap). The recorder/sim resolves the same config, so the HUD/bar and the
+  // simulation can never disagree about duration or mode behavior.
+  activeMode = SpikeSprintSim.resolveModeConfig(currentModeKey, currentHeroDiff);
   primeAudio();
   loreCard.style.display = 'none';
   resetModalOriginState();
@@ -1857,6 +1902,9 @@ document.getElementById('playVillainBtn').addEventListener('click', ()=>{
 });
 document.getElementById('playHeroBtn').addEventListener('click', ()=>{
   startGame('hero');
+});
+document.getElementById('playMultiplayerBtn').addEventListener('click', ()=>{
+  startGame('multiplayer');
 });
 document.getElementById('restartBtn').addEventListener('click', ()=>{
   startGame(currentModeKey);
