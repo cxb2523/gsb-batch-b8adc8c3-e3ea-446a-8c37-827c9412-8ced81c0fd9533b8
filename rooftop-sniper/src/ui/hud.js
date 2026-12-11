@@ -122,7 +122,7 @@ export class Hud {
 
     // ammo
     const wp = game.weapon;
-    const ammoKey = `${wp.mag}|${wp.reserve}|${wp.state}`;
+    const ammoKey = `${game.state}|${wp.mag}|${wp.reserve}|${wp.state}`;
     if (this.cache.ammo !== ammoKey) {
       this.cache.ammo = ammoKey;
       e.mag.textContent = wp.mag;
@@ -130,7 +130,11 @@ export class Hud {
       this.roundEls.forEach((r, i) => r.classList.toggle('spent', i >= wp.mag));
       let status = 'READY';
       let cls = '';
-      if (wp.state === 'reloading') { status = 'RELOADING'; cls = 'reloading'; }
+      if (game.state === 'ending') {
+        // Settlement transition: the mission is decided and firing is blocked.
+        status = 'SETTLING';
+        cls = 'reloading';
+      } else if (wp.state === 'reloading') { status = 'RELOADING'; cls = 'reloading'; }
       else if (wp.state === 'cycling') { status = 'CHAMBERING'; cls = 'reloading'; }
       else if (wp.mag === 0 && wp.reserve === 0) { status = 'OUT OF AMMO'; cls = 'empty'; }
       else if (wp.mag === 0) { status = 'EMPTY — PRESS R'; cls = 'empty'; }

@@ -24,6 +24,10 @@ export class Game {
     this.canvas = canvas;
     this.state = 'loading';
     this.time = 0;
+    // Monotonic id of the current mission round. Every shot is stamped with the
+    // epoch it was fired in; restarting or returning to the title bumps it, so
+    // in-flight rounds from a previous round can never settle into the new one.
+    this.missionEpoch = 0;
     this.settings = this.loadSettings();
 
     // ---------- renderer / scene ----------
@@ -83,7 +87,9 @@ export class Game {
     this.timer = new THREE.Timer();
     this.showTitle();
     this.renderer.setAnimationLoop(() => this.frame());
-    if (import.meta.env.DEV) window.__game = this; // handy for debugging in the console
+    // Stable handle for console debugging and browser automation/acceptance checks,
+    // including the self-contained offline build (where import.meta.env.DEV is false).
+    window.__game = this;
   }
 
   loadSettings() {
@@ -120,12 +126,16 @@ export class Game {
 
   // ---------------- state transitions ----------------
   showTitle() {
+    // Retire the current round: bumping the epoch invalidates every shot still
+    // in flight, and resetting the weapon drops its in-flight list outright.
+    this.missionEpoch += 1;
     this.controls.releaseLock();
     this.state = 'title';
     this.hud.show(false);
     this.hud.clearTransient();
     this.controls.reset();
     this.targets.reset();
+    this.weapon.reset();
     this.effects.clear();
     this.camera.fov = CONFIG.baseFov - 6;
     this.camera.updateProjectionMatrix();
@@ -139,6 +149,9 @@ export class Game {
 
   startMission() {
     audio.init();
+    // A fresh round gets a fresh epoch before anything is reset/fired. Any shots
+    // left airborne by the previous round now carry a stale epoch and are inert.
+    this.missionEpoch += 1;
     this.resetMission();
     this.targets.reset();
     this.weapon.reset();
@@ -195,6 +208,13 @@ export class Game {
 
   // ---------------- combat ----------------
   resolveShot(shot) {
+    // Lifecycle firewall: shots belong to the epoch/state in which they were
+    // fired. A round restarted or abandoned to the title must never let an old
+    // hit touch the new mission's score, feed or enemy count. Shots created by
+    // older code/tests without an epoch stamp are treated as current.
+    if (!shot) return;
+    if (shot.epoch != null && shot.epoch !== this.missionEpoch) return;
+    if (this.state !== 'playing' && this.state !== 'ending') return;
     const m = this.mission;
     const S = CONFIG.score;
     const tg = shot.target;
@@ -258,12 +278,20 @@ export class Game {
   }
 
   finishMission() {
+    // The ending timer can only reach here once; guard anyway so the report and
+    // the results screen are never produced twice.
+    if (this.state === 'results' || !this.pendingEnd) return;
     const { success, reason } = this.pendingEnd;
     const m = this.mission;
     const accuracy = m.shots ? m.hostileHits / m.shots : 0;
     if (success) {
       m.score += Math.round(m.timeLeft) * CONFIG.score.perSecondLeft + Math.round(accuracy * CONFIG.score.accuracyBonus);
     }
+    // The short settlement window is over. Any round still airborne at this
+    // point has not landed and must not alter the report; drop it without
+    // resolving. (Shots that landed during the transition already settled.)
+    this.weapon.cancelInFlight();
+    this.pendingEnd = null;
     this.state = 'results';
     this.controls.releaseLock();
     this.hud.show(false);
@@ -345,10 +373,15 @@ export class Game {
     this.timer.update();
     const dt = Math.min(this.timer.getDelta(), 0.05);
     const st = this.state;
-    const active = st === 'playing' && this.controls.inputActive();
-    const simulate = st === 'title' || st === 'briefing' || st === 'ending' || active;
+    const inputActive = st === 'playing' && this.controls.inputActive();
+    // World/ballistic simulation follows the mission state machine only. Paused
+    // and results frames advance nothing (bullet timers included); while playing
+    // the round keeps flying even during the brief window where pointer lock has
+    // not (yet) been acquired, so a lock prompt or lock re-capture can never
+    // freeze or swallow an in-flight round.
+    const simulate = st === 'title' || st === 'briefing' || st === 'playing' || st === 'ending';
 
-    if (st === 'playing') this.hud.setLockPrompt(!active);
+    if (st === 'playing') this.hud.setLockPrompt(!inputActive);
 
     if (simulate) {
       this.time += dt;

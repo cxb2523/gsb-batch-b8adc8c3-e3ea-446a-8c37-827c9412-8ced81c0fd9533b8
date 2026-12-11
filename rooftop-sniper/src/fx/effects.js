@@ -24,6 +24,18 @@ export class Effects {
     this.items.push({ obj, life, max: life, update });
   }
 
+  // Release the GPU resources owned by one effect item. Sprite objects share
+  // three's internal quad geometry, so only their (per-effect) material is
+  // disposed; the shared soft particle texture is owned by this Effects and
+  // must survive individual effects.
+  disposeItem(it) {
+    const obj = it.obj;
+    if (!obj.isSprite) obj.geometry?.dispose?.();
+    const mat = obj.material;
+    if (Array.isArray(mat)) mat.forEach((m) => m?.dispose?.());
+    else mat?.dispose?.();
+  }
+
   // Bright spark burst + dust puff where a bullet hits a surface.
   impact(point, normal) {
     const n = normal ? normal.clone() : new THREE.Vector3(0, 1, 0);
@@ -114,15 +126,20 @@ export class Effects {
       it.update?.(it, dt, k);
       if (it.life <= 0) {
         this.scene.remove(it.obj);
-        if (!it.obj.isSprite) it.obj.geometry?.dispose?.(); // sprites share one geometry
-        it.obj.material?.dispose?.();
+        this.disposeItem(it);
         this.items.splice(i, 1);
       }
     }
   }
 
+  // Round boundary (restart / title): remove every live effect AND free its
+  // geometry/materials. Without disposal, repeated rounds leak one tracer
+  // geometry and several materials per shot and GPU memory grows forever.
   clear() {
-    for (const it of this.items) this.scene.remove(it.obj);
+    for (const it of this.items) {
+      this.scene.remove(it.obj);
+      this.disposeItem(it);
+    }
     this.items.length = 0;
   }
 }

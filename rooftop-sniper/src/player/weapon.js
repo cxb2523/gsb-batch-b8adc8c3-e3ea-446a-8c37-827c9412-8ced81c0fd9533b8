@@ -45,6 +45,7 @@ export class Weapon {
   }
 
   startReload() {
+    if (this.game.state !== 'playing') return;
     if (this.state === 'reloading') return;
     if (this.mag >= CONFIG.magSize) return this.game.hud.toast('Magazine full');
     if (this.reserve <= 0) return this.game.hud.toast('No reserve ammunition');
@@ -59,6 +60,10 @@ export class Weapon {
 
   tryFire() {
     const g = this.game;
+    // The weapon can only fire while a mission is actively running. Input
+    // handlers already enforce this, but the guard keeps API/automation callers
+    // and the end-of-mission transition honest about the shootable state.
+    if (g.state !== 'playing') return;
     if (this.state === 'reloading') return;
     if (this.state === 'cycling') return;
     if (this.mag <= 0) {
@@ -123,6 +128,7 @@ export class Weapon {
     const t = flightTime(hitS);
     const targetHit = hit?.object?.userData?.target || null;
     const shot = {
+      epoch: g.missionEpoch,
       t,
       origin,
       dir: dir.clone(),
@@ -200,13 +206,27 @@ export class Weapon {
         }
       }
     }
+    const epoch = this.game.missionEpoch;
     for (let i = this.inFlight.length - 1; i >= 0; i--) {
       const s = this.inFlight[i];
+      // Defensive purge: a round stamped with a retired epoch is discarded
+      // without resolving. Restart/title normally replace the whole list via
+      // reset(), this only closes any path where a stale object lingers.
+      if (s.epoch != null && s.epoch !== epoch) {
+        this.inFlight.splice(i, 1);
+        continue;
+      }
       s.t -= dt;
       if (s.t <= 0) {
         this.inFlight.splice(i, 1);
         this.game.resolveShot(s);
       }
     }
+  }
+
+  // Discard every round still airborne without settling it. Called when the
+  // results window closes so unlanded bullets can never touch the report.
+  cancelInFlight() {
+    this.inFlight.length = 0;
   }
 }
