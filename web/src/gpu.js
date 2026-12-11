@@ -70,6 +70,14 @@ export class Renderer {
     this.prevReady = false;
     this.depthBusy = false;
     this.depthSeq = 0;
+    // lifecycle: the loop stops with the game; dispose() releases every GPU object and invalidates pending readbacks
+    this.stopped = false;
+    this._disposed = false;
+    this._tearedDown = false;
+    this.depthChain = null;
+    this.resSets = new Set();          // every picture set made (current and replaced), for idempotent teardown
+    this.stat = { frames: 0, draws: 0, passes: 0, rebuilds: 0, lastMs: 0, avgMs: 0, maxMs: 0 };
+    this._emaMs = 0;
   }
 
   i32() { if (!this._i32 || this._i32.buffer !== this.memory.buffer) this._i32 = new Int32Array(this.memory.buffer); return this._i32; }
@@ -95,6 +103,7 @@ export class Renderer {
     if (sizes.join() !== [WFRAME_SIZE, WDRAW_SIZE, WUPLOAD_SIZE, WFX_SIZE].join())
       throw new Error(`the renderer's records differ: ${sizes.join()} (page ${[WFRAME_SIZE, WDRAW_SIZE, WUPLOAD_SIZE, WFX_SIZE].join()})`);
     const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+    if (this._disposed) throw new Error('renderer disposed before the adapter was ready');
     if (!adapter) throw new Error('no WebGPU adapter');
     const want = ['depth-clip-control'].filter(f => adapter.features.has(f));
     this.unclipped = want.includes('depth-clip-control');
@@ -103,6 +112,7 @@ export class Renderer {
       requiredLimits: { maxStorageBufferBindingSize: Math.min(adapter.limits.maxStorageBufferBindingSize, 256 << 20),
         maxBufferSize: Math.min(adapter.limits.maxBufferSize, 512 << 20) },
     });
+    if (this._disposed) { try { this.device.destroy(); } catch {} throw new Error('renderer disposed before the device was ready'); }
     this.device.lost.then(info => this.log(`[gpu] device lost: ${info.message}`, 2));
     let errors = 0;
     this.device.addEventListener('uncapturederror', e => {
@@ -114,6 +124,7 @@ export class Renderer {
     this.context.configure({ device: this.device, format: this.format, alphaMode: 'opaque' });
     this.module = await this.shader('native.wgsl', 'native');
     this.post = await this.shader('post.wgsl', 'post');
+    if (this._disposed) { try { this.device.destroy(); } catch {} throw new Error('renderer disposed while compiling shaders'); }
     const d = this.device, FRAG = GPUShaderStage.FRAGMENT, VERT = GPUShaderStage.VERTEX;
     this.texLayout = d.createBindGroupLayout({ entries: [{ binding: 0, visibility: FRAG, texture: { sampleType: 'float' } }] });
     this.frameLayout = d.createBindGroupLayout({ entries: [
@@ -190,6 +201,7 @@ export class Renderer {
     this.whiteGroup = this.texGroup(this.white.createView());
     this.buffers = {};
     await this.warm();
+    if (this._disposed) { try { this.device.destroy(); } catch {} throw new Error('renderer disposed while warming pipelines'); }
     this.setCtl(C.features, this.unclipped ? 2 : 0);
     this.setCtl(C.attached, 1);
     this.log(`[gpu] WebGPU ready (${adapter.info ? adapter.info.vendor + ' ' + adapter.info.architecture : ''}), unclipped depth ${this.unclipped}`);
@@ -263,13 +275,50 @@ export class Renderer {
     return t;
   }
 
-  // the pictures that depend on the settings: made again when the picture's size or the reflections' change
+  // destroy one setting-dependent picture set and all its textures. Idempotent: a set replaced by resources() and a set torn down by
+  // dispose() may both reach this. WebGPU defers the real reclaim until submitted work using the textures finishes, so destroying the
+  // old set here (the next frame, before its encoder is built) never makes a queued frame read a freed resource.
+  destroyResSet(r) {
+    if (!r || r._dead) return;
+    r._dead = true;
+    for (const t of [r.pic, r.rvm, ...r.env]) { try { t.color.destroy(); t.depth.destroy(); } catch {} }
+    for (const t of [r.prev, r.scene, r.sphere, r.spherePrev]) { try { t.destroy(); } catch {} }
+    this.resSets.delete(r);
+  }
+
+  countResTextures() {
+    const r = this.res;
+    return r ? 2 * (2 + r.env.length) + 4 : 0;      // pic + rvm (color+depth), six env targets, prev/scene/sphere/spherePrev
+  }
+
+  // the pictures that depend on the settings: made again when the picture's size or the reflections' change. The new set is built and
+  // bound before the old one is released, and resKey moves only after success: a failure (e.g. an allocation at the largest scale)
+  // leaves the previous, still-live set in place and the next frame retries instead of reading destroyed textures or painting black.
   resources(W, H, W43, envSize) {
     const key = `${W}x${H}/${W43}/${envSize}`;
-    if (this.resKey === key) return;
+    if (this.resKey === key && this.res) return;
+    const next = this.makeResources(W, H, W43, envSize);
+    const old = this.res;
+    this.res = next;
     this.resKey = key;
-    for (const t of this.res ? [this.res.pic, this.res.rvm, ...this.res.env] : []) { t.color.destroy(); t.depth.destroy(); }
-    if (this.res) for (const t of [this.res.prev, this.res.scene, this.res.sphere, this.res.spherePrev]) t.destroy();
+    this.resSets.add(next);
+    if (old) {
+      this.destroyResSet(old);
+      this.stat.rebuilds++;
+      this.log(`[gpu] picture ${W}x${H}, mirror ${next.rvm.w}x${next.rvm.h}, reflections ${envSize} (switch #${this.stat.rebuilds})`);
+    } else {
+      this.log(`[gpu] picture ${W}x${H}, mirror ${next.rvm.w}x${next.rvm.h}, reflections ${envSize}`);
+    }
+    // every cross-frame picture state belongs to the old set: the new mirror/views/previous picture must be produced by this frame
+    this.blitGroups = {};
+    this.blitBgGroup = null;
+    this.depthGroup = null;
+    this.depthGroupFor = null;
+    this.envReady.fill(false);
+    this.sphereReady = this.rvmReady = this.prevReady = false;
+  }
+
+  makeResources(W, H, W43, envSize) {
     const d = this.device;
     const pic = this.target(W, H);
     const rvm = this.target(Math.max(W43 >> 1, 1), Math.max(Math.floor(H / 7), 1));
@@ -279,7 +328,7 @@ export class Renderer {
     const scene = d.createTexture({ size: [W, H], format: 'rgba8unorm', usage, mipLevelCount: SCENE_LEVELS });
     const sphere = d.createTexture({ size: [envSize * 4, envSize * 4], format: 'rgba8unorm', usage });
     const spherePrev = d.createTexture({ size: [envSize * 4, envSize * 4], format: 'rgba8unorm', usage });
-    this.res = {
+    const res = {
       pic, rvm, env, prev, scene, sphere, spherePrev, envSize,
       prevGroup: this.texGroup(prev.createView()),
       sphereView: sphere.createView(),
@@ -288,17 +337,13 @@ export class Renderer {
       foldGroups: env.map(t => d.createBindGroup({ layout: this.foldLayout, entries: [
         { binding: 0, resource: t.colorView }, { binding: 1, resource: spherePrev.createView() }, { binding: 2, resource: { buffer: this.foldUniform } }] })),
     };
-    this.res.downGroups = this.res.sceneLevels.slice(0, -1).map(v => d.createBindGroup({ layout: this.downLayout, entries: [
+    res.downGroups = res.sceneLevels.slice(0, -1).map(v => d.createBindGroup({ layout: this.downLayout, entries: [
       { binding: 0, resource: v }, { binding: 1, resource: this.samplers.linear }] }));
-    this.res.postGroup = d.createBindGroup({ layout: this.postLayout, entries: [
+    res.postGroup = d.createBindGroup({ layout: this.postLayout, entries: [
       { binding: 0, resource: pic.depth.createView({ aspect: 'depth-only' }) }, { binding: 1, resource: this.palette.createView() },
       { binding: 2, resource: scene.createView() }, { binding: 3, resource: this.samplers.mip },
       { binding: 4, resource: { buffer: this.postUniform, size: 64 } }] });
-    this.blitGroups = {};
-    this.blitBgGroup = null;
-    this.envReady.fill(false);
-    this.sphereReady = this.rvmReady = this.prevReady = false;
-    this.log(`[gpu] picture ${W}x${H}, mirror ${rvm.w}x${rvm.h}, reflections ${envSize}`);
+    return res;
   }
 
   upload(at) {
@@ -343,10 +388,75 @@ export class Renderer {
       requestAnimationFrame(tick);
     }
   }
-  // the game has ended: no more frames to wait for
-  stop() { this.stopped = true; }
+  // the game has ended: no more frames to wait for. Mark the loop stopped and release every GPU object this renderer owns, so the
+  // previous race's pictures, mirrors, environment maps and readback buffers cannot survive into the next game (a new Renderer on the
+  // same device, as a restart probe builds, starts with a clean resource count). The page's Play-again otherwise reloads the document.
+  stop() {
+    if (this.stopped) return;
+    this.stopped = true;
+    this._disposed = true;
+    this.teardown();
+  }
+
+  // wait for a depth readback still mapping when the game ended, then settle. stop() already released the resources synchronously;
+  // the pending map callback is invalidated by _disposed and only unwinds its own buffer.
+  async dispose() {
+    this.stop();
+    if (this.depthChain) {
+      try { await Promise.race([this.depthChain, new Promise(res => setTimeout(res, 1000))]); } catch {}
+    }
+    return this;
+  }
+
+  // destroy all renderer-owned GPU resources. Safe to call once; individual destroys are guarded because a replaced set may already be dead
+  // and a depth buffer may be closed by its map callback. The device and the canvas context itself are left to the page/document lifetime;
+  // the swapchain configuration is released so no canvas texture outlives the game.
+  teardown() {
+    if (this._tearedDown) return;
+    this._tearedDown = true;
+    for (const r of [...this.resSets]) this.destroyResSet(r);
+    this.res = null;
+    for (const t of this.textures.values()) { try { t.tex.destroy(); } catch {} }
+    this.textures.clear();
+    for (const t of [this.white, this.palette]) if (t) { try { t.destroy(); } catch {} }
+    for (const b of Object.values(this.buffers || {})) { try { b.destroy(); } catch {} }
+    if (this.vb) { try { this.vb.destroy(); } catch {} }
+    for (const b of [this.blitUniform, this.blitBgUniform, this.foldUniform, this.foldVB, this.postUniform, this.depthParams]) {
+      if (b) { try { b.destroy(); } catch {} }
+    }
+    this.destroyDepthBuffers();
+    try { this.context?.unconfigure?.(); } catch {}
+    this.pipelines.clear();
+    this.frameGroup = null;
+    this.frameGroupFor = null;
+    this.blitGroups = {};
+    this.blitBgGroup = null;
+    this.depthGroup = null;
+    this.depthGroupFor = null;
+    this.rvmReady = this.sphereReady = this.prevReady = false;
+    this.depthBusy = false;
+  }
+
+  destroyDepthBuffers() {
+    if (this.depthOut) { try { this.depthOut.destroy(); } catch {} this.depthOut = null; }
+    if (this.depthMap) { try { this.depthMap.destroy(); } catch {} this.depthMap = null; }
+    this.depthGroup = null;
+    this.depthGroupFor = null;
+  }
+
+  // a snapshot for the page's diagnostics and for automated probes (the log line reports the same numbers)
+  lifecycleStats() {
+    return {
+      frames: this.stat.frames, draws: this.stat.draws, passes: this.stat.passes, rebuilds: this.stat.rebuilds,
+      gameTextures: this.textures.size, resTextures: this.countResTextures(), pipelines: this.pipelines.size,
+      avgMs: Number(this.stat.avgMs.toFixed(3)), lastMs: Number(this.stat.lastMs.toFixed(3)), maxMs: Number(this.stat.maxMs.toFixed(3)),
+      rvmReady: this.rvmReady, sphereReady: this.sphereReady, prevReady: this.prevReady, depthBusy: this.depthBusy,
+      stopped: this.stopped, disposed: this._disposed,
+    };
+  }
 
   poll() {
+    if (this.stopped) return;
     const i32 = this.i32(), st = (this.ctlPtr >> 2) + C.state;
     if (Atomics.compareExchange(i32, st, S_READY, S_TAKEN) !== S_READY) return;
     try {
@@ -516,8 +626,10 @@ export class Renderer {
       if (this.i32()[db + D.rt] === RT_PREVIOUS) wantsPrev = true;
     }
 
-    // the passes' constants, all the frame's at once
-    const maxPasses = fr.drawCount * 4 + 4;
+    // the passes' constants, all the frame's at once. One draw record appends at most nine passes (the main pass, the NB_DEST
+    // duplicate, the alpha-only read, up to three road-specular passes and up to three sphere-map passes), so the staging array must
+    // cover 9 per record plus slack; the GPU buffer itself is sized to the exact npass after listing below.
+    const maxPasses = fr.drawCount * 10 + 16;
     if (!this.push || this.push.byteLength < maxPasses * PUSH_BYTES) {
       this.push = new ArrayBuffer(2 ** Math.ceil(Math.log2(maxPasses * PUSH_BYTES)));
       this.pushF = new Float32Array(this.push);
@@ -610,23 +722,44 @@ export class Renderer {
     const depthCopy = this.depthRects(enc, fr, view);
 
     this.blit(enc, fr, W, H, W43, wide);
-    d.queue.submit([enc.finish()]);
-    if (depthCopy) this.depthRead(depthCopy);
+    try {
+      d.queue.submit([enc.finish()]);
+    } catch (e) {
+      // the depth copy recorded in this encoder never reaches the queue: release the readback gate or it would latch shut for the session
+      this.depthBusy = false;
+      throw e;
+    }
+    if (depthCopy) {
+      try { this.depthRead(depthCopy); } catch { this.depthBusy = false; }
+    }
 
     this.frames++;
     this.setCtl(C.framesDone, this.frames);
     this.fpsFrames++;
     const now = performance.now();
-    this.encSum = (this.encSum || 0) + (now - t0);
-    this.encMax = Math.max(this.encMax || 0, now - t0);
+    const ms = now - t0;
+    this.encSum = (this.encSum || 0) + ms;
+    this.encMax = Math.max(this.encMax || 0, ms);
+    this.encFrames = (this.encFrames || 0) + 1;
+    this.stat.frames++;
+    this.stat.draws = fr.drawCount;
+    this.stat.passes = this.npass;
+    this.stat.lastMs = ms;
+    this.stat.maxMs = Math.max(this.stat.maxMs, ms);
+    this._emaMs = this._emaMs ? this._emaMs * 0.95 + ms * 0.05 : ms;
+    this.stat.avgMs = this._emaMs;
     const saved = this.ctl(C.saved);
     if (saved !== this.savedSeen) { this.savedSeen = saved; this.savedUntil = now + 1500; }
     if (now - this.fpsAt >= 1000) {
       this.fps = Math.round(this.fpsFrames * 1000 / (now - this.fpsAt));
       this.fpsAt = now;
       this.fpsFrames = 0;
-      if (this.frames % 600 < 60) this.log(`[gpu] frame ${fr.number}: ${fr.drawCount} draws, ${this.npass} passes, ${vcount} own + ${fr.freshCount} new cached vertices, ${icount} indices, ${this.textures.size} textures, fx ${nfx}, mirror ${hasRvm}, views ${hasEnv.filter(Boolean).length}, ${this.fps} fps, page ${(this.encSum / Math.max(1, this.fpsFramesLast || this.fps || 1)).toFixed(1)} ms a frame (worst ${this.encMax.toFixed(1)})`);
-      this.encSum = 0, this.encMax = 0, this.fpsFramesLast = this.fps;
+      if (this.frames % 600 < 60) {
+        const avg = this.encSum / Math.max(1, this.encFrames);
+        const life = `life res ${this.countResTextures()} tex, game ${this.textures.size} tex, rebuilds ${this.stat.rebuilds}, ready ${this.rvmReady ? 1 : 0}${this.sphereReady ? 1 : 0}${this.prevReady ? 1 : 0}, depth ${this.depthBusy ? 1 : 0}, ema ${this.stat.avgMs.toFixed(2)} ms`;
+        this.log(`[gpu] frame ${fr.number}: ${fr.drawCount} draws, ${this.npass} passes, ${vcount} own + ${fr.freshCount} new cached vertices, ${icount} indices, ${this.textures.size} textures, fx ${nfx}, mirror ${hasRvm}, views ${hasEnv.filter(Boolean).length}, ${this.fps} fps, page ${avg.toFixed(1)} ms a frame (worst ${this.encMax.toFixed(1)}), ${life}`);
+      }
+      this.encSum = 0, this.encMax = 0, this.encFrames = 0;
     }
     const text = (fr.showFps ? `${this.fps || 0} fps` : '') + (now < this.savedUntil ? '\nSAVED' : '');
     if (text !== this.shown) { this.shown = text; this.hud.textContent = text; }
@@ -747,7 +880,10 @@ export class Renderer {
 
   depthRead({ rects, words }) {
     const buf = this.depthMap;
-    buf.mapAsync(GPUMapMode.READ).then(() => {
+    if (!buf) { this.depthBusy = false; return; }
+    const chain = buf.mapAsync(GPUMapMode.READ).then(() => {
+      // The race ended (stop/dispose) or the readback buffer was replaced while mapping: do not touch the control block of the old game.
+      if (this._disposed || this.depthMap !== buf) { try { buf.unmap(); } catch {} return; }
       const src = new Uint32Array(buf.getMappedRange(), 0, words);
       const dst = this.ctl(C.depthBuf) >>> 0, cap = (this.ctl(C.depthCap) >>> 0) / 4;
       const head = 1 + rects.length * 4;
@@ -761,6 +897,9 @@ export class Renderer {
       buf.unmap();
       this.depthBusy = false;
     }).catch(() => { this.depthBusy = false; });
+    // dispose() waits on this so a readback still in flight at game end is either published by a live renderer or fully unwound.
+    const settled = chain.finally(() => { if (this.depthChain === settled) this.depthChain = null; });
+    this.depthChain = settled;
   }
 
   // into the canvas: the largest TV box (4:3, or the race's aspect) in the middle, the rest black

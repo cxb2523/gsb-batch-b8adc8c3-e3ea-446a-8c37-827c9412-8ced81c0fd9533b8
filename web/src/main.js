@@ -109,7 +109,12 @@ function ended(text, bad = false) {
   // the picture with them. The file worker stays to finish what it was asked (a save); nothing more comes to it
   for (const w of game?.workers || []) w.terminate();
   game?.sound?.ctx?.close().catch(() => {});
-  game?.renderer?.stop();
+  // release the previous race's pictures, mirrors, environment maps and pending depth readbacks before the start panel; Play again
+  // reloads the page, but ending here must already leave no GPU resources or in-flight tasks of the old game behind
+  const renderer = game?.renderer;
+  if (renderer) {
+    try { renderer.dispose ? renderer.dispose().catch(() => {}) : renderer.stop(); } catch { try { renderer.stop(); } catch {} }
+  }
   wake?.release().catch(() => {});
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   $('stage').hidden = true;
@@ -202,6 +207,8 @@ async function attach(g) {
       await g.renderer.init();
       g.renderer.run();
     } catch (err) {
+      // the game ended while the renderer was starting (ended() already tore it down and restored the start panel): not a picture failure
+      if (g.renderer?.stopped) { logLine(`[page] renderer stopped during init: ${err.message}`, 1); return; }
       logLine(`[page] renderer: ${err.stack || err}`, 2);
       count('stop', { s: `picture: ${err.message}` });
       setStatus('Stopped', `The picture could not start: ${err.message}`, true);
