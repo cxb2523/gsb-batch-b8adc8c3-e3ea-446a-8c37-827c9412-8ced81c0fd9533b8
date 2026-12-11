@@ -42,15 +42,34 @@
 		padding: 10px 16px;
 		font: 16px var( --gsui-font-monospace );
 
-		[ data-loaded ] &:not( :hover ) {
+		[ data-loaded ] &:not( :hover ):not( :disabled ) {
 			animation: .5s splashScreen-textAnim linear infinite alternate;
+		}
+		[ data-error ] & {
+			animation: none;
+		}
+		&:disabled {
+			opacity: .55;
+			cursor: default;
 		}
 		&::before { content: "downloading..." }
 		[ data-loaded ] &::before { content: "[ click to start ]" }
 		[ data-starting ] &::before { content: "starting..." }
+		[ data-error ] &::before { content: "[ click to retry ]" }
 	}
 	[ data-alert ] {
 		display: none;
+	}
+	[ data-alert=error ] {
+		max-width: 460px;
+		color: #ff8a80;
+		font: 13px var( --gsui-font-monospace );
+		text-align: center;
+		line-height: 1.4;
+
+		[ data-error ] & {
+			display: block;
+		}
 	}
 }
 @keyframes splashScreen-textAnim {
