@@ -20,11 +20,18 @@ const instrumentList = {
 
     initialize: function(controls, exceptionHandler, clearExceptionHandler) { //exceptionHandler(exception, customPrefix, customTitle), clearExceptionHandler()
         this.lastFileName = null;
+        this.handleSelect = null; // can be set to a function(instrumentData), called when the user selects an instrument
         this.map = new Map();
         this.controls = controls;
         this.clear();
         this.updateStates();
         controls.list.onselectionchange = event => this.updateStates();
+        controls.list.onchange = _ => {
+            if (controls.list.selectedIndex < 0) return;
+            const data = this.map.get(controls.list.children[controls.list.selectedIndex]);
+            if (data && this.handleSelect)
+                this.handleSelect(data);
+        }; //controls.list.onchange
         controls.add.onclick = _ => {
             clearExceptionHandler();
             fileIO.loadTextFile(((fileName, text) => {

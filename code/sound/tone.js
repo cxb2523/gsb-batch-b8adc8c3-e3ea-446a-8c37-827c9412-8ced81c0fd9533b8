@@ -105,10 +105,13 @@ class Tone extends ModulatorSet {
     transpose(frequency, frequencyCompensationGain) {
         this.#implementation.initialFrequency = frequency;
         this.#implementation.mainOscillator.frequency.value = frequency;
-        this.#implementation.frequencyCompensationGainNode.gain.value = frequencyCompensationGain;
+        this.gainCompensation = frequencyCompensationGain;
     } //transpose
 
-    set gainCompensation(value) { this.#implementation.frequencyCompensationGainNode.gain.value = value; }
+    set gainCompensation(value) {
+        this.#implementation.frequencyCompensationGainNode.gain.setTargetAtTime(
+            value, this.#implementation.context.currentTime, soundDefinitionSet.playControl.parameterSmoothing);
+    } //set gainCompensation
 
     deactivate() { this.#implementation.deactivate(); }
 

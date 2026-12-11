@@ -13,6 +13,7 @@ class FourierTable extends VariableTable {
 
     constructor(element, typeSelector) {
         super(element);
+        this.#derivedImplementation.element = element;
         this.#derivedImplementation.typeSelector = typeSelector;
         typeSelector.onchange = ev => {
             element.style.visibility = ev.target.selectedIndex ? "collapse" : "visible";
@@ -79,13 +80,21 @@ class FourierTable extends VariableTable {
     set data(oscillator) {
         if (!oscillator) return;
         this.#derivedImplementation.typeSelector.value = oscillator.type;
+        this.#derivedImplementation.element.style.visibility =
+            this.#derivedImplementation.typeSelector.selectedIndex ? "collapse" : "visible";
         const values = oscillator.Fourier;
         for (let index = 0; index < values.length; ++index) {
             if (index > this.metrics.rowLast)
                 this.addRow();
             this.getMapValue(this.getCell(index, 1)).value = values[index].amplitude;
             this.getMapValue(this.getCell(index, 2)).value = values[index].phase;
-        } //loop    
+        } //loop
+        // clear the harmonics not covered by the new data,
+        // otherwise harmonics of the previously loaded instrument would remain in effect:
+        for (let index = values.length; index <= this.metrics.rowLast; ++index) {
+            this.getMapValue(this.getCell(index, 1)).value = 0;
+            this.getMapValue(this.getCell(index, 2)).value = 0;
+        } //loop
     } //set data
 
 } //class FourierTable

@@ -9,45 +9,70 @@
 
 class ModulatorSet {
 
-    #implementation = { isFmEnabled: true, isAmEnabled: true };
+    #implementation = { isFmEnabled: true, isAmEnabled: true, fmMasterDepth: 1, amMasterDepth: 1 };
 
     constructor(audioContext, soundSourceFrequency) {
         if (audioContext)
             this.context = audioContext;
-        this.#implementation.soundSourceFrequency == soundSourceFrequency; // undefined for absolute-frequency modulator
+        this.#implementation.soundSourceFrequency = soundSourceFrequency; // undefined for absolute-frequency modulator
         this.#implementation.frequencyModulatorList = [];
         this.#implementation.amplitudeModulatorList = [];
-        this.#implementation.populate = (modulatorList, masterDepthMode, modulationData) => {
-            if (masterDepthMode)
-                masterDepthMode.gain.value = modulationData.masterDepth;
+        this.#implementation.applyMasterDepth = (masterDepthNode, isEnabled, masterDepth) => {
+            if (!masterDepthNode) return;
+            const value = isEnabled ? masterDepth : 0;
+            if (this.context && this.context.state != "closed")
+                masterDepthNode.gain.setTargetAtTime(
+                    value, this.context.currentTime, soundDefinitionSet.playControl.parameterSmoothing);
+            else
+                masterDepthNode.gain.value = value;
+        }; //this.#implementation.applyMasterDepth
+        this.#implementation.populate = (modulatorList, isFrequencyModulation, modulationData) => {
             for (let modulator of modulatorList)
-                modulator.disconnect();
+                modulator.deactivate(); // stop and disconnect, otherwise replaced modulators keep running and accumulate
             modulatorList.splice(0);
             for (let dataElement of modulationData.modes) {
                 let frequency = dataElement.frequency;
                 if (soundSourceFrequency)
                     frequency *= soundSourceFrequency;
-                const modulator = new Modulator(this.context);  
+                const modulator = new Modulator(this.context);
                 modulator.depth = dataElement.depth;
-                modulator.frequency = dataElement.frequency;
+                modulator.frequency = frequency;
                 modulatorList.push(modulator);
             } //loop
+            // remember the user's master depth and re-apply it honoring the current enabled state,
+            // so repopulating never silently re-enables a disabled modulation or resets the depth:
+            if (isFrequencyModulation) {
+                this.#implementation.fmMasterDepth = modulationData.masterDepth;
+                this.#implementation.applyMasterDepth(
+                    this.#implementation.frequencyModulatatioMasterDepth,
+                    this.#implementation.isFmEnabled, this.#implementation.fmMasterDepth);
+            } else {
+                this.#implementation.amMasterDepth = modulationData.masterDepth;
+                this.#implementation.applyMasterDepth(
+                    this.#implementation.amplitudeModulatatioMasterDepth,
+                    this.#implementation.isAmEnabled, this.#implementation.amMasterDepth);
+            } //if
         } //this.#implementation.populate
         this.#implementation.baseDeactivate = _ => {
-            for (let modulator of this.#implementation.frequencyModulatorList) {
-                modulator.disconnect();
-                modulator.deactivate();
+            for (let modulatorList of [this.#implementation.frequencyModulatorList, this.#implementation.amplitudeModulatorList]) {
+                for (let modulator of modulatorList)
+                    modulator.deactivate();
+                modulatorList.splice(0);
             } //loop
+            if (this.#implementation.frequencyModulatatioMasterDepth)
+                this.#implementation.frequencyModulatatioMasterDepth.disconnect();
+            if (this.#implementation.amplitudeModulatatioMasterDepth)
+                this.#implementation.amplitudeModulatatioMasterDepth.disconnect();
         }; //baseDeactivate
     } //constructor
 
     // interface:
 
     set frequencyModulationData(dataset) {
-        this.#implementation.populate(this.#implementation.frequencyModulatorList, this.#implementation.frequencyModulatatioMasterDepth, dataset);
+        this.#implementation.populate(this.#implementation.frequencyModulatorList, true, dataset);
     } //set frequencyModulationData
     set amplitudeModulationData(dataset) {
-        this.#implementation.populate(this.#implementation.amplitudeModulatorList, this.#implementation.amplitudeModulatatioMasterDepth, dataset); 
+        this.#implementation.populate(this.#implementation.amplitudeModulatorList, false, dataset);
     } //set amplitudeModulationData
 
     connectToAudioParameters(frequencyAudioParameter, amplitudeAudioParameter) {
@@ -59,28 +84,36 @@ class ModulatorSet {
             masterDepthMode.connect(audioParameter);
         } //connectTo
         if (frequencyAudioParameter) {
-            if (!this.#implementation.frequencyModulatatioMasterDepth)
+            if (!this.#implementation.frequencyModulatatioMasterDepth) {
                 this.#implementation.frequencyModulatatioMasterDepth = new GainNode(this.context, { gain: 1 });
-            connectTo(this.#implementation.frequencyModulatorList, this.#implementation.frequencyModulatatioMasterDepth, frequencyAudioParameter);    
+                this.#implementation.applyMasterDepth(
+                    this.#implementation.frequencyModulatatioMasterDepth,
+                    this.#implementation.isFmEnabled, this.#implementation.fmMasterDepth);
+            } //if
+            connectTo(this.#implementation.frequencyModulatorList, this.#implementation.frequencyModulatatioMasterDepth, frequencyAudioParameter);
         } //if
         if (amplitudeAudioParameter) {
-            if (!this.#implementation.amplitudeModulatatioMasterDepth)
+            if (!this.#implementation.amplitudeModulatatioMasterDepth) {
                 this.#implementation.amplitudeModulatatioMasterDepth = new GainNode(this.context, { gain: 1 });
+                this.#implementation.applyMasterDepth(
+                    this.#implementation.amplitudeModulatatioMasterDepth,
+                    this.#implementation.isAmEnabled, this.#implementation.amMasterDepth);
+            } //if
             connectTo(this.#implementation.amplitudeModulatorList, this.#implementation.amplitudeModulatatioMasterDepth, amplitudeAudioParameter);
         } //if
     } //connectToAudioParameters
 
     set frequencyModulationEnable(enable) {
-        if (!enable || !this.#implementation.preservedFmMasterGain)
-            this.#implementation.preservedFmMasterGain = this.#implementation.frequencyModulatatioMasterDepth.gain.value;
-        this.#implementation.frequencyModulatatioMasterDepth.gain.value = enable ? this.#implementation.preservedFmMasterGain : 0;
+        this.#implementation.isFmEnabled = enable;
+        this.#implementation.applyMasterDepth(
+            this.#implementation.frequencyModulatatioMasterDepth, enable, this.#implementation.fmMasterDepth);
     } //set frequencyModulationEnable
     get frequencyModulationEnable() { return this.#implementation.isFmEnabled; }
-    
+
     set amplitudeModulationEnable(enable) {
-        if (!enable || !this.#implementation.preservedAmMasterGain)
-            this.#implementation.preservedAmMasterGain = this.#implementation.amplitudeModulatatioMasterDepth.gain.value;
-        this.#implementation.amplitudeModulatatioMasterDepth.gain.value = enable ? this.#implementation.preservedAmMasterGain : 0;
+        this.#implementation.isAmEnabled = enable;
+        this.#implementation.applyMasterDepth(
+            this.#implementation.amplitudeModulatatioMasterDepth, enable, this.#implementation.amMasterDepth);
     } //set amplitudeModulationEnable
     get amplitudeModulationEnable() { return this.#implementation.isAmEnabled; }
 

@@ -29,7 +29,7 @@ class Instrument extends ModulatorSet {
                 const g0 = this.#implementation.gainCompensation.lowFrequencyCompensationGain;
                 const g1 = this.#implementation.gainCompensation.highFrequencyCompensationGain;
                 const f0 = this.#implementation.gainCompensation.lowFrequency;
-                const f1 = this.#implementation.gainCompensation.lowFrequency;
+                const f1 = this.#implementation.gainCompensation.highFrequency;
                 const factor0 = (g0 - 1) / Math.pow(f0 - this.#implementation.gainCompensation.middleFrequency, 2);
                 const factor1 = (g1 - 1) / Math.pow(f1 - this.#implementation.gainCompensation.middleFrequency, 2);
                 if (shift < 0)
@@ -111,18 +111,26 @@ class Instrument extends ModulatorSet {
         } //this.#implementation.setWaveform
         this.#implementation.filterChain = new ChainNode(this.#implementation.masterGain, context.destination);
         this.#implementation.setFilterUsage = enable => this.#implementation.filterChain.isEnabled = enable;
+        const flatGainCompensation = { masterGain: 1 }; // no middleFrequency: per-tone compensation gain is 1
+        this.#implementation.gainCompensationEnabled = true;
         this.#implementation.setGainCompensation = (gainCompensation, saveValues) => {
-            this.#implementation.gainCompensation = gainCompensation;
-            this.#implementation.compensationMasterGainNode.gain.value = gainCompensation.masterGain;
-            this.#implementation.compensateToneGains();
             if (saveValues)
                 this.#implementation.savedGainCompensationValues = gainCompensation;
+            // apply the user's values only when compensation is enabled, otherwise stay flat,
+            // so the sound always matches the current state of the usage button:
+            const effective = this.#implementation.gainCompensationEnabled ? gainCompensation : flatGainCompensation;
+            this.#implementation.gainCompensation = effective;
+            this.#implementation.compensationMasterGainNode.gain.setTargetAtTime(
+                effective.masterGain, context.currentTime, soundDefinitionSet.playControl.parameterSmoothing);
+            this.#implementation.compensateToneGains();
         } //this.#implementation.setGainCompensation
         this.#implementation.setGainCompensationUsage = enable => {
-            if (enable && this.#implementation.savedGainCompensationValues)
-                this.#implementation.setGainCompensation(this.#implementation.savedGainCompensationValues, false);
-            else // now disable:
-                this.#implementation.setGainCompensation(defaultInstrument.gainCompensation, false);
+            this.#implementation.gainCompensationEnabled = enable;
+            this.#implementation.setGainCompensation(
+                enable && this.#implementation.savedGainCompensationValues
+                    ? this.#implementation.savedGainCompensationValues // restore the user's values, not defaults
+                    : flatGainCompensation,
+                false);
         }; //this.#implementation.setGainCompensationUsage
         this.#implementation.setFilterChain = filterData => {
             const filterSet = [];
@@ -145,6 +153,10 @@ class Instrument extends ModulatorSet {
             this.#implementation.filterChain.deactivate();
             this.#implementation.compensationMasterGainNode.disconnect();
             this.#implementation.masterGain.disconnect();
+            // release the audio context itself, otherwise repeatedly re-created
+            // instruments accumulate contexts until the browser refuses new ones:
+            if (this.context.state != "closed")
+                this.context.close();
         }; //this.#implementation.deactivate
         this.#implementation.silence = _ => {
             for (let [_, tone] of this.#implementation.tones)
@@ -158,10 +170,12 @@ class Instrument extends ModulatorSet {
     playWith(usage, enable) {
         switch (usage) {
             case soundDefinitionSet.playControl.usage.frequencyModulation:
+                super.frequencyModulationEnable = enable; // instrument-level (absolute-frequency) modulators
                 for (let [_, tone] of this.#implementation.tones)
                     tone.frequencyModulationEnable = enable;
                 return;
             case soundDefinitionSet.playControl.usage.amplitudeModulation:
+                super.amplitudeModulationEnable = enable; // instrument-level (absolute-frequency) modulators
                 for (let [_, tone] of this.#implementation.tones)
                     tone.amplitudeModulationEnable = enable;
                 return;
@@ -189,8 +203,13 @@ class Instrument extends ModulatorSet {
 
     set data(dataset) {
         this.#implementation.lastDataset = dataset;
-        if (dataset.gainCompensation && dataset.gainCompensation.middleFrequency)
-            this.#implementation.setGainCompensation(dataset.gainCompensation, true);
+        // always (re)apply gain compensation, falling back to flat response,
+        // so the previous instrument's compensation never leaks into the new one:
+        this.#implementation.setGainCompensation(
+            dataset.gainCompensation && dataset.gainCompensation.middleFrequency
+                ? dataset.gainCompensation
+                : { masterGain: 1 },
+            true);
         this.#implementation.setWaveform(dataset.oscillator);
         for (let [_, tone] of this.#implementation.tones) {
             tone.gainEnvelope = dataset.gainEnvelope;    
@@ -208,8 +227,12 @@ class Instrument extends ModulatorSet {
         this.#implementation.setFilterChain(dataset.filter);
     } //set data
 
-    get volume() { return this.#implementation.masterGain.gain.value; }
-    set volume(value) { this.#implementation.masterGain.gain.value = value; }
+    get volume() { return this.#implementation.volume == undefined ? 1 : this.#implementation.volume; }
+    set volume(value) {
+        this.#implementation.volume = value;
+        this.#implementation.masterGain.gain.setTargetAtTime(
+            value, this.context.currentTime, soundDefinitionSet.playControl.parameterSmoothing);
+    } //set volume
 
     get sustain() { return this.#implementation.sustain; }
     set sustain(value) {

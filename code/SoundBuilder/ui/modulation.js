@@ -84,11 +84,19 @@ class ModulationTable extends VariableTable {
             if (index > this.metrics.rowLast)
                 this.addRow();
             const dataElement = modes[index];
-            if (!dataElement) return;
+            if (!dataElement) break;
             if (goodElement(dataElement.frequency))
                 this.getMapValue(this.getCell(index, 0)).value = dataElement.frequency;
             if (goodElement(dataElement.depth))
                 this.getMapValue(this.getCell(index, 1)).value = dataElement.depth;
+        } //loop
+        // clear the rows not covered by the new data,
+        // otherwise modes of the previously loaded instrument would remain in effect:
+        for (let index = modes.length; index <= this.metrics.rowLast; ++index) {
+            const frequencyCell = this.getCell(index, 0);
+            const depthCell = this.getCell(index, 1);
+            if (frequencyCell) this.getMapValue(frequencyCell).value = 0;
+            if (depthCell) this.getMapValue(depthCell).value = 0;
         } //loop
     } //set data
 

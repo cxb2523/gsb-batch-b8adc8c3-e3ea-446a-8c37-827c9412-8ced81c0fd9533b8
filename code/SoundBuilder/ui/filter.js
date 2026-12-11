@@ -22,7 +22,7 @@ class Filter {
             button.textContent = headerRow.dataset.buttonName;
             headerRow.children[index].appendChild(button);
             resetMap.set(button, []);
-            button.onclick = () => {
+            button.onclick = event => {
                 const list = resetMap.get(event.target);
                 for (let element of list)
                     element.slider.value = element.value;

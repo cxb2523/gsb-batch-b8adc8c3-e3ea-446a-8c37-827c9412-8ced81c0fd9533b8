@@ -99,7 +99,7 @@ class EnvelopeTable extends VariableTable {
             if (index > this.metrics.rowLast)
                 this.addRow();
             const dataElement = dataset.stages[index];
-            if (!dataElement) return;
+            if (!dataElement) break;
             if (goodElement(dataElement.duration))
                 this.getMapValue(this.getCell(index, 0)).value = dataElement.duration;
             if (goodElement(dataElement.gain))
@@ -107,6 +107,10 @@ class EnvelopeTable extends VariableTable {
             if (goodElement(dataElement.functionIndex))
                 this.getMapValue(this.getCell(index, 1)).selectedIndex = dataElement.functionIndex;
         } //loop
+        // zero out the durations of the rows not covered by the new data,
+        // otherwise stages of the previously loaded instrument would remain in effect:
+        for (let index = dataset.stages.length; index <= this.metrics.rowLast; ++index)
+            this.getMapValue(this.getCell(index, 0)).value = 0;
         this.#derivedImplementation.dampingSustainSlider.value = dataset.dampingSustain;
     } //set data
 

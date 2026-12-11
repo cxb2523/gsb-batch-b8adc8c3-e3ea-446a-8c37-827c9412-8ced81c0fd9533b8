@@ -39,8 +39,9 @@ const soundDefinitionSet = {
     }, //EnvelopeElement
 
     playControl: {
-        minimalAttack: 0.02, 
+        minimalAttack: 0.02,
         minimalSustain: 0.02,
+        parameterSmoothing: 0.03, // seconds, time constant used to smooth audible parameter changes
         usage: {
             frequencyModulation: 1,
             amplitudeModulation: 2,

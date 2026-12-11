@@ -209,6 +209,19 @@ window.onload = () => {
             controls.fileIO.buttonApply.onclick = _ => apply(true);
             controls.fileIO.buttonStore.onclick = _ => storeModel();
             instrumentList.initialize(controls.instrumentList, setExceptionMessage, clearException);
+            instrumentList.handleSelect = instrumentData => { // switch to the instrument selected in the list
+                clearException();
+                singleton.model = instrumentData;
+                (() => { //resetTables:
+                    for (let tableIndex in controls.tables)
+                        if (controls.tables[tableIndex].reset)
+                            controls.tables[tableIndex].reset();
+                })();
+                setTimeout(() => {
+                    singleton.modelToView();
+                    apply();
+                });
+            }; //instrumentList.handleSelect
         })(); //setup IO
 
         controls.usage.FitKeyboard.focus();
