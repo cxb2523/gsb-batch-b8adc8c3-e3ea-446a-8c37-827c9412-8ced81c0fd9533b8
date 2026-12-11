@@ -832,6 +832,10 @@ def _install_perf_probes(b):
 def _anchor_hud(b):
     """The game lays its screen-edge buttons out for a 4:3 screen; hud.py hangs the ones near the sides from the screen's edges."""
     hud.anchor_hud(b)
+    # ...and put the screen-edge anchors back exactly where the window's shape and the safe area say they belong. After a
+    # rotation, the browser bar hiding or showing, or coming back from another app, the insets Panda was given can be stale
+    # (or applied twice); this corrects any drift a few times a second instead of leaving the buttons off the safe area.
+    hud.ensure(b)
 
 
 def _web_mouse_click_count():

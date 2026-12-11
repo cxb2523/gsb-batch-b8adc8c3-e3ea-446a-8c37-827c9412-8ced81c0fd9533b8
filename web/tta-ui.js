@@ -401,7 +401,7 @@
   const mbs = (n) => Math.round(n / 1e5) / 10;
   function memLine(why) {
     let wasm = 0, heap = 0, snd = '';
-    try { const s = window.ttaAudio && window.ttaAudio.stats && window.ttaAudio.stats(); if (s) snd = ', decoded sounds ' + mbs(s.bytes) + ' of ' + mbs(s.cap) + ' MB (' + s.count + ' held, ' + s.decoded + ' decoded, ' + s.evicted + ' dropped)'; } catch (e) {}
+    try { const s = window.ttaAudio && window.ttaAudio.stats && window.ttaAudio.stats(); if (s) snd = ', decoded sounds ' + mbs(s.bytes) + ' of ' + mbs(s.cap) + ' MB (' + s.count + ' held, ' + s.decoded + ' decoded, ' + s.evicted + ' dropped), ' + s.voices + ' voices playing'; } catch (e) {}
     try { wasm = window.Module && window.Module.HEAPU8 ? window.Module.HEAPU8.length : (window.wasmMemory ? window.wasmMemory.buffer.byteLength : 0); } catch (e) {}
     try { heap = performance.memory ? performance.memory.usedJSHeapSize : 0; } catch (e) {}
     return { wasm: mbs(wasm), heap: mbs(heap), fs: mbs(MEM.fsBytes), text: 'JS| mem ' + why + ' up ' + Math.round((Date.now() - t0) / 1000) + 's ' + (document.hidden ? 'hidden' : 'visible') +

@@ -9,7 +9,7 @@
   let bufBytes = 0, evicted = 0, decoded = 0;
   const CAP_NORMAL = 90 * 1024 * 1024, CAP_LOWMEM = 40 * 1024 * 1024;
   const cap = () => (window.tta && window.tta.lowmem ? CAP_LOWMEM : CAP_NORMAL);
-  A.stats = () => ({ bytes: bufBytes, count: bufs.size, evicted, decoded, cap: cap() });
+  A.stats = () => ({ bytes: bufBytes, count: bufs.size, evicted, decoded, cap: cap(), voices: voices.size });
   const pool = [];
   function silentWav(samples) {
     const v = new DataView(new ArrayBuffer(44 + samples));
@@ -37,10 +37,15 @@
     }
     return ctx;
   }
+  // music elements that should be playing but are paused (an app switch paused them, or the browser refused a play()): start them again
+  function resumeMusic() {
+    pool.forEach((sl) => { if (sl.id && sl.el.paused && !sl.el.ended && sl.el.src && sl.el.src !== SILENT) sl.el.play().catch(() => {}); });
+  }
   function wake() {
     const c = ctx; if (!c) return;
     if (c.state !== 'running') c.resume().then(() => log('context ' + c.state)).catch((e) => log('resume failed ' + e));
     if (keep && keep.paused) keep.play().catch(() => {});
+    resumeMusic();
   }
   function unlock() {
     if (unlocked) { wake(); return; }
@@ -79,6 +84,10 @@
       if (keep) keep.play().catch(() => {});
       held.forEach((el) => el.play().catch(() => {}));
       held.length = 0;
+      // a play() right after coming back is still refused at times (iOS wants a moment, or a tap): try again shortly
+      // after, and on every later tap (wake above), so the music is not silently gone until the next track
+      setTimeout(resumeMusic, 300);
+      setTimeout(resumeMusic, 1500);
     }
   });
 
@@ -93,7 +102,7 @@
     try { if (navigator.audioSession) { navigator.audioSession.type = mixOn ? 'auto' : 'ambient'; navigator.audioSession.type = mixOn ? 'ambient' : 'auto'; } } catch (e) {}
     if (ctx) ctx.resume().catch(() => {});
     if (keep) keep.play().catch(() => {});
-    pool.forEach((sl) => { if (sl.id && sl.el.paused && !sl.el.ended && sl.el.src && sl.el.src !== SILENT) sl.el.play().catch(() => {}); });
+    resumeMusic();
   }
   try { if (navigator.audioSession && navigator.audioSession.addEventListener) navigator.audioSession.addEventListener('statechange', () => { log('session ' + navigator.audioSession.state); if (navigator.audioSession.state === 'active' && unlocked && !document.hidden) kick('session active again'); }); } catch (e) {}
   setInterval(() => {
@@ -103,6 +112,26 @@
     if (ctx.state !== 'running' || !advanced) { if (++stalled >= 2) kick(ctx.state !== 'running' ? 'context ' + ctx.state : 'audio clock stopped'); }
     else stalled = 0;
   }, 2000);
+
+  // A voice whose end event never came (the context was suspended when it finished, or the browser dropped the event) would sit in
+  // the map forever, its gain node still on the mixer; enough of those and every mix slows down. Sweep voices that should have
+  // ended, and ones that never got anything to play (a failed read or decode). Music is left out: it is bounded by the element
+  // pool and stopped by the game.
+  setInterval(() => {
+    if (!ctx) return;
+    const nowT = ctx.currentTime, nowMs = Date.now();
+    voices.forEach((v, id) => {
+      if (v.dead) { voices.delete(id); return; }
+      if (v.music) {         // music is bounded by the element pool and stopped by the game; only drop one that never started at all
+        if (!v.el && !v.dec && !v.slot && nowMs - v.created > 30000) voices.delete(id);
+        return;
+      }
+      if (v.endsAt != null && nowT > v.endsAt + 2) { log('sweeping a sound that never ended ' + id); stopVoice(id); return; }
+      if (!v.src && !v.gain && nowMs - v.created > 30000) voices.delete(id);
+    });
+  }, 5000);
+  // Never more voices at once than this: over the cap, the oldest short sounds are stopped first (see A.play)
+  const VOICES_MAX = 64;
 
   // Ogg Vorbis for browsers that cannot play it. Safari before 17.4 (iPhones on iOS 16 and 17.0-17.3) refuses every one of the game's sounds, so
   // those players hear nothing. Such a browser is found out the first time it refuses a file; from then on a small WebAssembly decoder
@@ -153,7 +182,7 @@
     const L = await vorbisLib(); if (v.dead) return;
     const dec = new L.OggVorbisDecoder(); await dec.ready; if (v.dead) { dec.free(); return; }
     v.dec = dec; v.srcs = new Set();
-    const g = c.createGain(); g.gain.value = vol; g.connect(master); v.gain = g;
+    const g = c.createGain(); g.gain.value = v.vol; g.connect(master); v.gain = g;
     let pos = 0, nextT = 0, skip = Math.max(0, offset || 0), eof = false, plays = 0, busy = false;
     const queue = (r) => {
       let n = r.samplesDecoded; if (!n || !r.channelData.length) return;
@@ -231,7 +260,13 @@
     if (v.el) { try { v.el.pause(); } catch (e) {} v.slot.id = 0; }
   }
   A.stop = function (id) { stopVoice(id); };
-  A.vol = function (id, vol) { const v = voices.get(id); if (!v) return; if (v.gain) v.gain.gain.value = vol; if (v.slot && v.slot.gain) v.slot.gain.gain.value = vol; };
+  A.vol = function (id, vol) {
+    const v = voices.get(id); if (!v) return;
+    v.vol = vol;                                    // remembered too: a sound still being decoded or loaded gets it when it starts
+    if (v.gain) v.gain.gain.value = vol;
+    // a music element without a gain node in the mixer (this browser would not give it one) is turned by its own volume
+    if (v.slot) { if (v.slot.gain) v.slot.gain.gain.value = vol; else if (v.slot.el) v.slot.el.volume = Math.max(0, Math.min(1, vol)); }
+  };
 
   // the page address of a music file (a promise: a lazy file is a slice of the saved pack, read from disk as it plays)
   function blobUrl(path) {
@@ -246,7 +281,13 @@
   }
   A.play = function (id, path, vol, loop, offset, isLong) {
     stopVoice(id);
-    const v = { dead: false, id, args: [id, path, vol, loop, offset, isLong] }; voices.set(id, v);
+    const v = { dead: false, id, args: [id, path, vol, loop, offset, isLong], created: Date.now(), music: !!isLong, loop: !!loop, vol };
+    voices.set(id, v);
+    // the number of voices must never grow without bound (every re-entered battle or street used to add a few that never went away)
+    if (voices.size > VOICES_MAX) {
+      const shorts = [...voices.values()].filter((x) => !x.music).sort((a, b) => a.created - b.created);
+      for (let i = 0; i < shorts.length && voices.size > VOICES_MAX; i++) stopVoice(shorts[i].id);
+    }
     if (isLong && jsOgg) {                       // this browser cannot play Ogg Vorbis: decode it ourselves
       jsMusic(v, path, vol, loop, offset).catch((e) => complain('music failed ' + path + ' ' + e));
       return;
@@ -261,7 +302,7 @@
       blobUrl(path).then((url) => {
         if (v.dead || slot.id !== id) return;             // the game stopped or replaced it while the file was being read
         try {
-          const el = slot.el; el.src = url; el.loop = !!loop; if (slot.gain) slot.gain.gain.value = vol; else el.volume = Math.max(0, Math.min(1, vol));
+          const el = slot.el; el.src = url; el.loop = !!loop; if (slot.gain) slot.gain.gain.value = v.vol; else el.volume = Math.max(0, Math.min(1, v.vol));
           // the music only starts once its header has loaded; if the game stopped (or replaced) it before then, do not start it late,
           // or it plays on with nobody to stop it (Field Office music running on under the elevator music)
           const go = () => { if (v.dead || slot.id !== id) return; try { if (offset > 0) el.currentTime = offset; } catch (e) {} el.play().then(() => log('music started ' + short + ' after ' + Math.round(performance.now() - tp) + ' ms'), (e) => complain('music play blocked: ' + e)); };
@@ -272,12 +313,15 @@
     }
     const c = context(); if (!c) return;
     decode(path).then((b) => {
-      if (!b || v.dead || voices.get(id) !== v) return;
+      if (v.dead || voices.get(id) !== v) return;
+      if (!b) { voices.delete(id); return; }              // could not be read or decoded: do not keep a voice that will never end
       const src = c.createBufferSource(); src.buffer = b; src.loop = !!loop;
-      const g = c.createGain(); g.gain.value = vol; src.connect(g); g.connect(master);
+      const g = c.createGain(); g.gain.value = v.vol; src.connect(g); g.connect(master);
       v.src = src; v.gain = g;
       src.onended = () => { if (voices.get(id) === v) voices.delete(id); try { g.disconnect(); } catch (e) {} };
-      try { src.start(0, Math.min(offset || 0, Math.max(0, b.duration - 0.01))); } catch (e) { log('start failed ' + e); }
+      const off = Math.min(offset || 0, Math.max(0, b.duration - 0.01));
+      if (!src.loop) v.endsAt = c.currentTime + (b.duration - off);       // (for the sweep above, in case the end event never comes)
+      try { src.start(0, off); } catch (e) { log('start failed ' + e); }
     });
   };
   setTimeout(() => log('ready; ogg vorbis: ' + (new Audio().canPlayType('audio/ogg; codecs="vorbis"') || 'no')), 1500);

@@ -80,16 +80,20 @@ def ensure(b):
         k = 2.0 / (float(height) or 1.0)
         L, R, T, B = float(left) * k, float(right) * k, float(top) * k, float(bottom) * k
         asp = float(b.getAspectRatio())
+        # where Panda puts the edges: a wide window hangs the sides at +-aspect and the top/bottom at +-1; a tall one
+        # (a phone mid-rotation) hangs the sides at +-1 and the top/bottom at +-1/aspect
+        if 0.0 < asp < 1.0:
+            xL, xR, zB, zT = -1.0, 1.0, -1.0 / asp, 1.0 / asp
+        else:
+            xL, xR, zB, zT = -asp, asp, -1.0, 1.0
         fixed = 0
         for base_name, sx, sz in ANCHORS:
             for suffix in ("", "Ns"):
                 n = getattr(b, base_name + suffix, None)
                 if n is None:
                     continue
-                x = (-asp + L) if sx > 0 else ((asp - R) if sx < 0 else 0.0)
-                z = (-1.0 + B) if sz > 0 else ((1.0 - T) if sz < 0 else 0.0)
-                if suffix == "Ns":
-                    x, z = (-asp + L) if sx > 0 else ((asp - R) if sx < 0 else 0.0), z
+                x = (xL + L) if sx > 0 else ((xR - R) if sx < 0 else 0.0)
+                z = (zB + B) if sz > 0 else ((zT - T) if sz < 0 else 0.0)
                 if abs(n.getX() - x) > 1e-3 or abs(n.getZ() - z) > 1e-3:
                     n.setPos(x, n.getY(), z)
                     fixed += 1

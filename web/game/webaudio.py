@@ -16,6 +16,8 @@ _playing = set()
 _next_id = [1]
 LONG = 25.0                     # longer than this (music): streamed by the page instead of being decoded into memory
 BAD, READY, PLAYING = 0, 1, 2
+UNKNOWN_LEN = 5.0               # a sound whose length could not be probed still "finishes" after this long: its finished event
+                                # must still reach the game (a battle waiting on it would otherwise stick) and it must leave _playing
 
 
 def _probe(path):
@@ -83,12 +85,14 @@ class WebSound:
         return PLAYING if self._playing else READY
 
     def _refresh(self):
-        if self._playing and not self._loop and self._len > 0 and time.time() - self._t0 >= self._len:
-            self._playing = False
-            self._pos = 0.0
-            _playing.discard(self)
-            if self._event:
-                self._send_finished()
+        if self._playing and not self._loop:
+            limit = self._len if self._len > 0 else UNKNOWN_LEN
+            if time.time() - self._t0 >= limit:
+                self._playing = False
+                self._pos = 0.0
+                _playing.discard(self)
+                if self._event:
+                    self._send_finished()
 
     def _send_finished(self):
         try:
@@ -283,7 +287,10 @@ class WebAudioManager:
 def tick():
     """Once per frame: let sounds that ended notice it (and send their finished events)."""
     for s in list(_playing):
-        s._refresh()
+        try:
+            s._refresh()
+        except BaseException:
+            pass            # one bad sound must not keep every other sound from finishing (they would pile up in _playing)
 
 
 def install(ShowBase):
