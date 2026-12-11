@@ -1,9 +1,10 @@
 import {
   accumulateStereoSamples,
   createStereoMeterMeasurements,
-  toStereoMeterReading
+  toStereoMeterReading,
+  type StereoMeterReading
 } from '../../core/audio-analysis/stereo-metering'
-import { PeakLimiter } from '../../core/audio-dsp/peak-limiter'
+import { PeakLimiter, type PeakLimiterReport } from '../../core/audio-dsp/peak-limiter'
 import { LIMITER_PROCESSOR_NAME, type LimiterInboundMessage, type LimiterTelemetryMessage } from './limiter-message'
 
 declare abstract class AudioWorkletProcessor {
@@ -12,6 +13,38 @@ declare abstract class AudioWorkletProcessor {
 
 declare function registerProcessor(name: string, processor: typeof AudioWorkletProcessor): void
 declare const sampleRate: number
+
+/**
+ * Guarantees the telemetry crossing the worklet boundary can never poison the main-thread
+ * readings with NaN or Infinity. Silence is reported as -Infinity dB by convention; every other
+ * invalid scalar collapses to a safe neutral value.
+ */
+function sanitizeReport(
+  report: PeakLimiterReport
+): Pick<LimiterTelemetryMessage, 'gainReductionDb' | 'maxGainReductionDb' | 'sanitizedSamples' | 'latencySamples'> {
+  const nonNegative = (value: number): number => (Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0)
+  return {
+    gainReductionDb: Number.isFinite(report.gainReductionDb) ? Math.max(0, report.gainReductionDb) : 0,
+    maxGainReductionDb: Number.isFinite(report.maxGainReductionDb) ? Math.max(0, report.maxGainReductionDb) : 0,
+    sanitizedSamples: nonNegative(report.sanitizedSamples),
+    latencySamples: nonNegative(report.latencySamples)
+  }
+}
+
+function sanitizeReading(reading: StereoMeterReading): StereoMeterReading {
+  const db = (value: number): number =>
+    Number.isFinite(value) || value === Number.NEGATIVE_INFINITY ? value : Number.NEGATIVE_INFINITY
+  const count = (value: number): number => (Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0)
+  return {
+    leftPeakDb: db(reading.leftPeakDb),
+    rightPeakDb: db(reading.rightPeakDb),
+    leftRmsDb: db(reading.leftRmsDb),
+    rightRmsDb: db(reading.rightRmsDb),
+    overloadSamples: count(reading.overloadSamples),
+    nonFiniteSamples: count(reading.nonFiniteSamples),
+    frames: count(reading.frames)
+  }
+}
 
 class PeakLimiterProcessor extends AudioWorkletProcessor {
   private limiter = new PeakLimiter({ sampleRate })
@@ -48,13 +81,11 @@ class PeakLimiterProcessor extends AudioWorkletProcessor {
     this.framesSinceReport += frameCount
     if (this.framesSinceReport >= sampleRate / 25) {
       const report = this.limiter.getReport()
+      const safeReport = sanitizeReport(report)
       const message: LimiterTelemetryMessage = {
         type: 'telemetry',
-        gainReductionDb: report.gainReductionDb,
-        maxGainReductionDb: report.maxGainReductionDb,
-        sanitizedSamples: report.sanitizedSamples,
-        latencySamples: report.latencySamples,
-        postProtection: toStereoMeterReading(this.measurements)
+        ...safeReport,
+        postProtection: sanitizeReading(toStereoMeterReading(this.measurements))
       }
       this.port.postMessage(message)
       this.limiter.resetReport()
