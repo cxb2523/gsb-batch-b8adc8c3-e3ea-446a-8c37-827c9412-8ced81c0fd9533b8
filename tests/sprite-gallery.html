@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Sprite motif gallery</title>
+    <style>
+        body { margin: 16px; background: #14151c; color: #e9e9ed; font: 13px sans-serif; }
+        .bar { display: flex; gap: 12px; align-items: center; margin-bottom: 12px; }
+        .row { display: flex; align-items: center; gap: 2px; margin: 4px 0; }
+        .grid #gallery { display: flex; flex-wrap: wrap; gap: 6px; }
+        .grid .row { flex-direction: column; margin: 0; }
+        .grid .row span { width: auto; font-size: 11px; }
+        .row span { width: 130px; flex: none; }
+        canvas { width: 112px; height: 112px; image-rendering: pixelated; background: #14151c; flex: none; }
+    </style>
+</head>
+<body>
+<div class="bar">
+    <label>Element <select id="element"></select></label>
+    <label>Seed <input id="seed" type="number" value="734211"></label>
+    <label>Frames <input id="frames" type="number" value="8" min="2" max="16"></label>
+    <label>Group <select id="group"><option value="all">all</option></select></label>
+</div>
+<div id="gallery"></div>
+<script type="module">
+import { AbilityEffect, createEffectRecipe, ELEMENTS } from '../js/AbilityEffect.js?v=20';
+import { LOOP_MOTIF_GROUPS } from '../js/engine/LoopArt.js?v=11';
+
+const params = new URLSearchParams(location.search);
+const element = document.querySelector('#element');
+for (const key of Object.keys(ELEMENTS)) element.append(new Option(key, key));
+element.value = params.get('element') || 'frost';
+document.querySelector('#seed').value = params.get('seed') || 734211;
+document.querySelector('#frames').value = params.get('frames') || 8;
+const groupSelect = document.querySelector('#group');
+const groups = LOOP_MOTIF_GROUPS;
+for (const group of groups) groupSelect.append(new Option(group.label, group.label));
+groupSelect.value = params.get('group') || 'all';
+
+if (params.get('grid')) document.body.classList.add('grid');
+const render = () => {
+    const gallery = document.querySelector('#gallery');
+    gallery.replaceChildren();
+    const frames = Number(document.querySelector('#frames').value);
+    const seed = Number(document.querySelector('#seed').value);
+    for (const group of groups) {
+        if (groupSelect.value !== 'all' && groupSelect.value !== group.label) continue;
+        for (const [motif, label] of Object.entries(group.motifs)) {
+            const row = document.createElement('div');
+            row.className = 'row';
+            const caption = document.createElement('span');
+            caption.textContent = label;
+            row.append(caption);
+            // ?vary=1 gives each motif its own seed, so decorations and style variants differ.
+            const motifSeed = params.get('vary') ? seed + motif.length * 131 + label.charCodeAt(0) * 17 : seed;
+            const recipe = { ...createEffectRecipe({ seed: motifSeed, element: element.value }), motif };
+            const effect = new AbilityEffect(recipe);
+            for (let index = 0; index < frames; index += 1) {
+                const canvas = document.createElement('canvas');
+                canvas.width = canvas.height = 160;
+                if (params.get('size')) canvas.style.width = canvas.style.height = `${params.get('size')}px`;
+                effect.draw(canvas.getContext('2d'), effect.duration * ((Number(params.get('t') || 0) + index / frames) % 1));
+                row.append(canvas);
+            }
+            gallery.append(row);
+        }
+    }
+};
+for (const id of ['#element', '#seed', '#frames', '#group']) document.querySelector(id).addEventListener('change', render);
+render();
+document.body.dataset.ready = 'true';
+</script>
+</body>
+</html>
