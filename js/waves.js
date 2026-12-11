@@ -10,6 +10,8 @@ import { rand } from './rand.js';
 
 /* ================= Drops ================= */
 
+const _toPlane = new THREE.Vector3();
+
 export class Drops {
   constructor(scene) {
     this.scene = scene;
@@ -23,12 +25,28 @@ export class Drops {
     if (!this.mats.has(type)) this.mats.set(type, new THREE.MeshBasicMaterial({ color: (POWERUPS[type] || POWERUPS.heal).color }));
     return this.mats.get(type);
   }
-  clear() { for (const d of this.list) this.scene.remove(d.mesh); this.list.length = 0; }
+  clear() {
+    for (const d of this.list) this.scene.remove(d.mesh);
+    this.list.length = 0;
+  }
+  // take drop i out of the world for good: mesh gone, out of the list, never updated again
+  removeAt(i) {
+    const d = this.list[i];
+    if (!d) return null;
+    this.scene.remove(d.mesh);
+    this.list.splice(i, 1);
+    return d;
+  }
+  // How many drops may hang in the world at once. Without a cap a long run that never picks anything up grew the
+  // list (and the per-frame loop) without bound; the oldest drop is recycled instead.
+  get maxActive() { return CFG.drop.maxActive || 0; }
 
   // forceType: always drop that type (the boss half-health supply). always: always drop, random type (bombers).
   // Otherwise: drop with CFG.drop.chance, type picked by CFG.drop.weights.
   spawn(pos, forceType = null, always = false) {
-    if (!forceType && !always && rand() > CFG.drop.chance) return;
+    if (!forceType && !always && rand() > CFG.drop.chance) return null;
+    const cap = this.maxActive;
+    while (cap > 0 && this.list.length >= cap) this.removeAt(0);   // oldest makes room
     const type = forceType || pickDropType(undefined, this.leaveOut);
     const mesh = new THREE.Mesh(this.geo, this.mat(type));
     mesh.position.copy(pos);
@@ -41,37 +59,44 @@ export class Drops {
   take(id) {
     const i = this.list.findIndex(d => d.id === id);
     if (i < 0) return null;
-    const d = this.list[i];
-    this.scene.remove(d.mesh);
-    this.list.splice(i, 1);
-    return d.type;
+    const d = this.removeAt(i);
+    return d ? d.type : null;
   }
 
   // returns an array of the types picked up this frame
   update(dt, plane) {
     const got = [];
+    const D = CFG.drop;
+    const cap = this.maxActive;
+    while (cap > 0 && this.list.length > cap) this.removeAt(0);   // (a list built before a cap change)
     for (let i = this.list.length - 1; i >= 0; i--) {
       const d = this.list[i];
       d.life -= dt;
-      const D = CFG.drop;
 
-      // stop falling at a safe flying height, never near the crash line
-      const floor = heightAt(d.pos.x, d.pos.z) + D.hoverAboveGround;
-      if (d.pos.y > floor) {
-        d.pos.y = Math.max(floor, d.pos.y - D.fallSpeed * dt);
-      } else {
-        d.pos.y = floor + Math.sin(d.life * 2.2) * 6;   // gentle bobbing while hovering
-      }
+      const ground = heightAt(d.pos.x, d.pos.z);
+      const floor = ground + D.hoverAboveGround;
+      let pulled = false;
 
-      // magnet: drifts toward the player when close, no precise aiming needed
+      // magnet: drifts toward the player when close, no precise aiming needed. While it pulls, it is not subject to
+      // the fall/hover clamp: that used to pin a drop to `heightAt + hoverAboveGround` every frame, so one below a
+      // plane overhead could never be lifted the last stretch up to it (it sat in mid-air until its life ran out).
       if (plane.alive) {
-        const toP = plane.pos.clone().sub(d.pos);
-        const dist = toP.length();
+        _toPlane.copy(plane.pos).sub(d.pos);
+        const dist = _toPlane.length();
         if (dist < D.magnetRange && dist > 1) {
-          const pull = (1 - dist / D.magnetRange) * D.magnetSpeed * dt;
-          d.pos.addScaledVector(toP.multiplyScalar(1 / dist), pull);
+          const pull = Math.min(dist, D.magnetSpeed * (1 - dist / D.magnetRange) * dt);
+          d.pos.addScaledVector(_toPlane, pull / dist);
+          pulled = true;
         }
       }
+
+      if (!pulled) {
+        // stop falling at a safe flying height, never near the crash line
+        if (d.pos.y > floor) d.pos.y = Math.max(floor, d.pos.y - D.fallSpeed * dt);
+        else d.pos.y = floor + Math.sin(d.life * 2.2) * 6;   // gentle bobbing while hovering
+      }
+      const minY = ground + 12;                               // even while pulled, never into the ground (or under water)
+      if (d.pos.y < minY) d.pos.y = minY;
 
       d.mesh.position.copy(d.pos);
       d.mesh.rotation.y += 2.2 * dt;
@@ -79,10 +104,10 @@ export class Drops {
 
       let dead = d.life <= 0;
       if (!dead && plane.alive) {
-        const r = CFG.drop.pickupRadius;
+        const r = D.pickupRadius;
         if (d.pos.distanceToSquared(plane.pos) < r * r) { got.push(d.type); dead = true; }
       }
-      if (dead) { this.scene.remove(d.mesh); this.list.splice(i, 1); }
+      if (dead) this.removeAt(i);
     }
     return got;
   }
@@ -138,8 +163,11 @@ export class Waves {
   }
   get players() { return Math.max(1, this.playerCount || 1); }
 
+  // Tear down every enemy of the last run and forget the wave it was on. The caller also clears weapons/drops; this
+  // only owns what lives in `this.enemies`, and it runs on every restart and every return to the hangar.
+  // Targets are left alone: they belong to the game (main.js/coop.js) and outlive a single run.
   reset() {
-    for (const e of this.enemies) e.remove();
+    for (const e of this.enemies) { if (e && e.remove) e.remove(); }
     this.enemies.length = 0;
     this.wave = 0;
     this.breakT = 1.2;      // a little prep time at the start
@@ -148,17 +176,32 @@ export class Waves {
     this.focusT = 0;        // Focus power-up: the enemies move at CFG.power.focusMul speed while this runs
     this.seen = new Set();  // enemy types already introduced this run
     this.newTypes = [];     // types that appeared for the first time in the current wave
+    this.waveAdded = 0;     // enemies that actually made it into the current wave (the HUD counts these)
+    this.waveSize = 0;      // what the HUD shows for "enemies in this wave"
   }
 
   get aliveCount() { return this.enemies.filter(e => e.alive).length; }
 
+  // Hard cap on live enemies (0 or missing in CFG = no cap). A regular wave is already bounded by CFG.wave.maxCount,
+  // but co-op spawns one wave per player, and a body that somehow outlives its wave would otherwise stack: this keeps
+  // the per-frame work (AI, hit tests, radar, markers) bounded no matter what.
+  get maxEnemies() { return CFG.wave.maxAlive > 0 ? CFG.wave.maxAlive * this.players : Infinity; }
+
   isBossWave(n) { return n % CFG.wave.bossEvery === 0; }
+
+  // an enemy can only join the wave if there is room for it (boss and escorts are forced: a wave must be completable)
+  addEnemy(e, forced = false) {
+    if (!forced && this.enemies.length >= this.maxEnemies) { e.remove(); return false; }
+    this.enemies.push(e);
+    return true;
+  }
 
   spawnWave(plane) {
     this.wave++;
     const W = CFG.wave;
     this.bossWave = this.isBossWave(this.wave);
     const hpScale = 1 + (this.wave - 1) * W.hpScale;
+    this.waveAdded = 0;
 
     if (this.bossWave) {
       // the boss appears far ahead of the player
@@ -166,22 +209,26 @@ export class Waves {
       const p = plane.pos.clone().addScaledVector(fwd, W.spawnDist);
       p.y = Math.max(heightAt(p.x, p.z) + 300, CFG.enemy.boss.hoverHeight);
       const level = Math.round(this.wave / W.bossEvery);            // 1st, 2nd, 3rd boss...
-      this.enemies.push(new Enemy(this.scene, 'boss', p, (1 + (level - 1) * CFG.enemy.boss.levelHp) * this.players, level));
+      this.addEnemy(new Enemy(this.scene, 'boss', p, (1 + (level - 1) * CFG.enemy.boss.levelHp) * this.players, level), true);
+      this.waveAdded = 1;
       // boss waves get a few escorts
       const guards = Math.min(4, 1 + Math.floor(this.wave / W.bossEvery));
-      for (let i = 0; i < guards; i++) this.spawnFighter(plane, hpScale);
+      for (let i = 0; i < guards; i++) if (this.spawnFighter(plane, hpScale)) this.waveAdded++;
     } else {
       const n = Math.min(W.maxCount, Math.round(W.baseCount + (this.wave - 1) * W.countPerWave));
       // co-op: n players = n copies of the wave, each spawned around a different player
       const ts = this.aliveTargets(plane);
       for (let k = 0; k < this.players; k++) {
-        for (const type of composeWave(this.wave, n)) this.spawnFighter(ts[k % ts.length], hpScale, type);
+        for (const type of composeWave(this.wave, n)) {
+          if (this.spawnFighter(ts[k % ts.length], hpScale, type)) this.waveAdded++;
+        }
       }
     }
     this.newTypes = [];
     for (const e of this.enemies) {
       if (e.type !== 'fighter' && e.type !== 'boss' && !this.seen.has(e.type)) { this.seen.add(e.type); this.newTypes.push(e.type); }
     }
+    this.waveSize = this.waveAdded;   // the HUD's "enemies this wave" is what actually spawned
     this.inWave = true;
   }
 
@@ -210,13 +257,16 @@ export class Waves {
   assignShields() {
     const carriers = this.enemies.filter(e => e.alive && e.type === 'carrier');
     const r2 = CFG.enemy.carrier.shieldRange ** 2;
+    const cpos = carriers.length ? carriers.map(c => c.pos) : null;
     for (const e of this.enemies) {
-      e.shielded = e.alive && e.type !== 'carrier' && e.type !== 'boss' &&
-        carriers.some(c => c.pos.distanceToSquared(e.pos) < r2);
+      e.shielded = !!(cpos && e.alive && e.type !== 'carrier' && e.type !== 'boss' &&
+        cpos.some(p => p.distanceToSquared(e.pos) < r2));
     }
   }
 
+  // returns true if the enemy joined the wave (false: the live cap is full)
   spawnFighter(plane, hpScale, type = 'fighter') {
+    if (this.enemies.length >= this.maxEnemies) return false;
     const W = CFG.wave;
     const a = rand() * Math.PI * 2;
     const d = W.spawnDist * (0.7 + rand() * 0.6);
@@ -233,12 +283,33 @@ export class Waves {
     p.y = Math.max(heightAt(p.x, p.z) + 180, plane.pos.y + (rand() - 0.3) * 200);
     const e = new Enemy(this.scene, type, p, hpScale);
     if (type === 'ace') e.speed = aceSpeed(this.wave);
-    this.enemies.push(e);
+    e.canAttack = false;                               // slots are handed out by assignAttackers
+    return this.addEnemy(e);
+  }
+
+  // take one enemy out for good: its meshes leave the scene and it stops being updated
+  removeEnemyAt(i) {
+    const e = this.enemies[i];
+    if (!e) return null;
+    e.remove();
+    this.enemies.splice(i, 1);
+    return e;
+  }
+
+  // remove every enemy that is no longer alive (idempotent; callers use it after any phase that can kill)
+  sweepDead() {
+    for (let i = this.enemies.length - 1; i >= 0; i--) {
+      if (!this.enemies[i].alive) this.removeEnemyAt(i);
+    }
   }
 
   // returns 'wave-start' / null, for the HUD message
   update(dt, plane, weapons) {
     let event = null;
+
+    // Sweep first as well as last: an enemy killed after last frame's sweep (ramming happens after waves.update in
+    // main.js) is gone before any AI, lock-on, radar or collision work touches it again.
+    this.sweepDead();
 
     // ---- assign attacker slots ----
     // The standard action-game approach: there can be many enemies on the field, but only a few fire at once,
@@ -251,10 +322,8 @@ export class Waves {
     if (this.focusT > 0) this.focusT -= dt;
     for (const e of this.enemies) e.update(edt, this.targets ? this.nearestTarget(e, plane) : plane, weapons, this.enemies);
 
-    // clear out the dead
-    for (let i = this.enemies.length - 1; i >= 0; i--) {
-      if (!this.enemies[i].alive) { this.enemies[i].remove(); this.enemies.splice(i, 1); }
-    }
+    // clear out the dead (removed from the list and the scene, so nothing keeps updating them or drawing their markers)
+    this.sweepDead();
 
     if (this.inWave && this.enemies.length === 0) {
       this.inWave = false;

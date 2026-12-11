@@ -25,7 +25,8 @@ import { setRand } from './rand.js';
 
 export const GRADES = ['F', 'D', 'C', 'B', 'A', 'S', 'SS', 'SSS'];
 // bump when the test changes (pilot, rules, grades), so old saved grades are not shown as current
-export const TEST_VERSION = 11;           // 11: fighters in front of a blade come in close enough to be cut (2026-12-11); 10: the thin air (every plane and enemy type has its own ceiling), Focus slows time itself, late waves 12 enemies / 4 attackers at most; 9: enemies stay inside the edge; 8: blades reworked (long edge, wave-scaled, they cut in duels), railgun 0.9 s and piercing, its duel damage fixed (2026-12-10); 5: missiles rebalanced (reload, bosses, versus damage); 6: the Ace starts slower; 7: Focus and Piercing drops (2026-12-10)
+export const TEST_VERSION = 12;           // 12: power-up drops can be collected again (a drop under the plane is lifted to it), so
+                                          // runs last longer and the sample grades were made again; 11: fighters in front of a blade come in close enough to be cut (2026-12-11); 10: the thin air (every plane and enemy type has its own ceiling), Focus slows time itself, late waves 12 enemies / 4 attackers at most; 9: enemies stay inside the edge; 8: blades reworked (long edge, wave-scaled, they cut in duels), railgun 0.9 s and piercing, its duel damage fixed (2026-12-10); 5: missiles rebalanced (reload, bosses, versus damage); 6: the Ace starts slower; 7: Focus and Piercing drops (2026-12-10)
                                           // 4: own random source (three.js was eating into the seeded one); past
                                           //    wave 32 each wave adds a minute to the 15
                                           // 3: parts in a fixed order (the grade depended on their order); the forest

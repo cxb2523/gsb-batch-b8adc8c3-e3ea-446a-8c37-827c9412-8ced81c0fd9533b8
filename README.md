@@ -239,7 +239,8 @@ New types join as the waves go on. The first time one appears, the game tells yo
 
 ### Power-ups
 
-Shot-down enemies sometimes drop a spinning crystal. Fly through it (it drifts toward you when close).
+Shot-down enemies sometimes drop a spinning crystal. Fly through it (it drifts toward you when close,
+including up to a plane flying over it). At most 12 lie in the world at once; the oldest gives way to a new one.
 Repair is always one third of all drops.
 
 | Color | Power-up | Effect |

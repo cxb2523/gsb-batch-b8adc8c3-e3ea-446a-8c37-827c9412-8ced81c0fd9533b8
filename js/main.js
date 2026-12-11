@@ -410,8 +410,11 @@ function restart() {
   weapons.clear();
   drops.clear();
   fx.clear();
+  effects.clear();                // the last run's explosion particles do not spill into the new one
   wingman.clear();
   waves.reset();
+  target = missileTarget = leadPoint = null;   // no lock marker left over from the plane that just went down
+  meAlive = plane.alive;
   restoreTrees();                 // stand up the trees knocked over last run
   takeOff();
   snapCamera = true;
@@ -608,6 +611,7 @@ function enterHangar() {
   document.getElementById('hud').style.display = 'none';
   if (touch) touch.show(false);
   weapons.clear(); drops.clear(); fx.clear(); wingman.clear(); effects.clear(); waves.reset();   // the battlefield is clean when you come back
+  target = missileTarget = leadPoint = null;
   hangar.enter();
   if (!Save.data.hangarTipsDone && !tips) {
     tips = new HangarTips(() => { tips = null; Save.setFlag('hangarTipsDone'); afterTips(); }, TOUCH);
@@ -961,13 +965,16 @@ function update(dt) {
     Sound.wave();
     // the first time a new enemy type shows up in a run, say what it is and how to deal with it
     const intro = waves.newTypes.map(t => ENEMY_INFO[t]).filter(Boolean);
+    // the banner names the wave size that actually spawned, so it always matches the radar and the markers
+    const n = waves.waveSize;
+    const size = n ? ` · ${n} ${n === 1 ? 'ENEMY' : 'ENEMIES'}` : '';
     let text, sub = '';
     if (intro.length) {
-      text = `WAVE ${waves.wave} · NEW: ${intro.map(i => i.name).join(' + ')}`;
+      text = `WAVE ${waves.wave}${size} · NEW: ${intro.map(i => i.name).join(' + ')}`;
       sub = intro.map(i => i.tip[0].toUpperCase() + i.tip.slice(1)).join(' · ');
       hud.message(text, 4.5, sub);
     } else {
-      text = waves.bossWave ? `WAVE ${waves.wave} · BOSS INCOMING` : `WAVE ${waves.wave}`;
+      text = waves.bossWave ? `WAVE ${waves.wave} · BOSS INCOMING${n > 1 ? ` · +${n - 1} ESCORT${n - 1 === 1 ? '' : 'S'}` : ''}` : `WAVE ${waves.wave}${size}`;
       hud.message(text, 2.2);
     }
     if (coop.active) coop.hostWave(waves.wave, text, sub);   // guests: respawn or heal, and the same banner
@@ -1006,9 +1013,12 @@ function update(dt) {
       onEnemyHit(e, 9999, e.pos);   // small enemies trade with you (counted once)
     }
   }
+  // ramming can kill too: take those out now, so the lock marker, the radar and the next frame's pickup see one truth
+  waves.sweepDead();
 
   // drop pickup
-  for (const type of drops.update(dt, plane)) {
+  const got = drops.update(dt, plane);
+  for (const type of got) {
     const txt = pickUp(type, { plane, weapons, enemies: waves.enemies, onEnemyHit, fx, waves, wingman: coop.active ? null : wingman });
     hud.message(txt, 1.6);
     if (type === 'emp' && coop.active) net.broadcast({ t: 'emp', p: [plane.pos.x, plane.pos.y, plane.pos.z] }, true);

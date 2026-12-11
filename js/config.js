@@ -5,7 +5,7 @@ export const CFG = {
 
   // Build id: the self-check in index.html compares against this. A mismatch means the browser is running stale cached JS.
   // Whenever the code changes, bump this AND __EXPECT_BUILD in index.html.
-  build: '2026-12-11d',
+  build: '2026-12-11e',
 
 
   // ---------- Online leaderboard ----------
@@ -249,6 +249,11 @@ export const CFG = {
     maxAttackers: 2,
     attackerEveryWaves: 3,  // +1 attacker slot every 3 waves
     maxAttackersCap: 4,
+
+    // Hard cap on live enemies (times the number of players in co-op). Solo waves are already bounded by maxCount
+    // above; this keeps a co-op team's field, and anything that outlives its wave, from stacking up without limit, so
+    // the per-frame work (AI, hit tests, radar, markers) stays flat. The boss and its escorts are always let in.
+    maxAlive: 24,
   },
 
   // ---------- Drops ----------
@@ -325,6 +330,7 @@ export const CFG = {
     hoverAboveGround: 170,
     magnetRange: 420,    // drifts toward the player when close, so you don't need to aim at it
     magnetSpeed: 130,
+    maxActive: 12,       // drops allowed in the world at once (oldest is recycled): keeps a long run's per-frame work flat
     // Drop table as weights. Repair is kept at exactly 1/3 of all drops (7 of 21): healing matters most,
     // so adding new power-ups must never make repairs rarer. (Was 5 of 15 before Focus / Wingman / Piercing, 2026-12-10.)
     weights: { heal: 7, missile: 2, double: 2, rapid: 2, shield: 2, emp: 1, afterburner: 1, focus: 2, wingman: 1, piercing: 1 },

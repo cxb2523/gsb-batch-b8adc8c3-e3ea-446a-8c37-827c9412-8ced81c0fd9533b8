@@ -55,11 +55,16 @@ export function applyPowerup(type, ctx) {
     case 'heal': {
       const before = plane.hp;
       plane.heal(CFG.drop.healAmount);
-      return `REPAIR +${Math.round(plane.hp - before)}`;
+      const got = Math.round(plane.hp - before);
+      return got > 0 ? `REPAIR +${got}` : 'HULL ALREADY FULL';
     }
-    case 'missile':
-      plane.missiles = Math.min(plane.P.missileMax ?? CFG.missile.maxAmmo, plane.missiles + 3);
-      return 'MISSILES +3';
+    case 'missile': {
+      const max = plane.P.missileMax ?? CFG.missile.maxAmmo;
+      const before = plane.missiles;
+      plane.missiles = Math.min(max, before + 3);
+      const got = plane.missiles - before;
+      return got > 0 ? `MISSILES +${got}` : 'MISSILE RACK ALREADY FULL';
+    }
     case 'double':
       if (buffKind(plane, ctx.rand) === 'missile') { plane.pairT = CFG.drop.doubleDuration; return 'MISSILE PAIRS! (every other launch fires two)'; }
       plane.doubleT = CFG.drop.doubleDuration;

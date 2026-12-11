@@ -77,7 +77,7 @@ export class HUD {
     }
 
     // --- lead indicator: tells the player where to shoot ---
-    if (leadPoint && target) {
+    if (leadPoint && target && target.alive !== false) {
       const s = this.project(leadPoint, camera);
       if (s) {
         this.lead.style.display = 'block';
@@ -165,9 +165,11 @@ export class HUD {
     };
   }
 
-  // box when on screen, edge arrow when off screen
+  // box when on screen, edge arrow when off screen. Dead enemies are skipped here too: a wreck waiting to be swept
+  // from a list must never leave a marker on screen (or an off-screen arrow pointing at a corpse).
   drawMarkers(enemies, camera, target) {
-    const need = enemies.length;
+    let need = 0;
+    for (const e of enemies) if (e.alive !== false) need++;
     while (this.pool.length < need) {
       const d = document.createElement('div');
       d.className = 'marker';
@@ -177,8 +179,10 @@ export class HUD {
     for (let i = need; i < this.pool.length; i++) this.pool[i].style.display = 'none';
 
     const W = View.w, H = View.h, pad = 34;
-    for (let i = 0; i < need; i++) {
-      const e = enemies[i], el = this.pool[i];
+    let i = 0;
+    for (const e of enemies) {
+      if (e.alive === false) continue;
+      const el = this.pool[i++];
       _v.copy(e.pos).project(camera);
       const behind = _v.z > 1;
       let x = (_v.x * 0.5 + 0.5) * W;
@@ -239,11 +243,13 @@ export class HUD {
 
     // power-ups: small squares in their own color
     for (const dr of drops) {
+      if (dr.life <= 0) continue;                          // (a drop being swept this frame is not a target any more)
       const [x, y] = toRadar(dr.pos);
       c.fillStyle = (POWERUPS[dr.type] || POWERUPS.heal).css;
       c.fillRect(x - 2.5, y - 2.5, 5, 5);
     }
     for (const e of enemies) {
+      if (e.alive === false) continue;                     // shot down: gone from the radar this frame, not the next
       const [x, y] = toRadar(e.pos);
       c.fillStyle = RADAR_COLOR[e.type] || '#ff6a5a';
       c.beginPath(); c.arc(x, y, e.type === 'boss' ? 5 : e.type === 'bomber' ? 4 : 3, 0, 6.283); c.fill();

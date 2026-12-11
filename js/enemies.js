@@ -204,23 +204,35 @@ export class Enemy {
     this.scene = scene;
   }
 
+  // Take this enemy out of the world. Safe to call twice (waves.reset and the per-frame sweep can both reach one), so
+  // the meshes are dropped exactly once and a removed enemy can never keep drawing or updating.
   remove() {
+    if (this.removed) return;
+    this.removed = true;
+    this.alive = false;
+    this.canAttack = false;
     this.scene.remove(this.mesh);
-    if (this.bubble) this.scene.remove(this.bubble);
+    if (this.bubble) { this.scene.remove(this.bubble); this.bubble = null; }
   }
 
   // Returns true if this hit killed it. Something already dead can't die again,
   // otherwise the ramming path would score twice and drop loot twice.
   hurt(d) {
-    if (!this.alive) return false;
+    if (!this.alive || this.removed) return false;
     if (this.shielded) d *= CFG.enemy.carrier.shieldFactor;
     this.hp -= d;
-    if (this.hp <= 0) { this.hp = 0; this.alive = false; return true; }
+    if (this.hp <= 0) {
+      this.hp = 0; this.alive = false;
+      // gone from the screen the moment it dies: no ghost marker, no last frame of a wreck being shot again
+      this.mesh.visible = false;
+      if (this.bubble) this.bubble.visible = false;
+      return true;
+    }
     return false;
   }
 
   update(dt, plane, weapons, all = []) {
-    if (!this.alive) return;
+    if (!this.alive || this.removed) return;
     this.t += dt;
     if (this.type === 'boss') this.updateBoss(dt, plane, weapons);
     else if (this.type === 'drone') this.updateDrone(dt, plane);
