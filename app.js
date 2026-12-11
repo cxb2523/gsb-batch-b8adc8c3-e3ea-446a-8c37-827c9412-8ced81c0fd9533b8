@@ -332,15 +332,71 @@ function setSliderAndAudio(sliderId, value, applyFn) {
   applyFn(value);
 }
 
-/** Restore a drum pattern into live state. */
+/**
+ * Single authority for one drum track's fader value.
+ *
+ * Keeps the logical state (drumTrackVolume[r]), the native GainNode AudioParam
+ * that is actually heard, and the custom fader fill UI identical on every path:
+ * fader drags, pattern restore at a loop boundary, Stop-time apply, and URL
+ * session restore.
+ *
+ * Pattern/session restores use an exact authoritative write AFTER cancelling
+ * the param's automation timeline — fader drags schedule setTargetAtTime curves
+ * that would otherwise keep pulling the gain toward the old level after a
+ * pattern switch (the fader/voice desync bug). Interactive drags use a short
+ * ramp from the currently rendered level so fast pointer moves and distant
+ * clicks stay click-free.
+ */
+function setDrumTrackVolume(r, vol, options = {}) {
+  const value = Math.max(0, Math.min(1, Number.isFinite(Number(vol)) ? Number(vol) : 1));
+  drumTrackVolume[r] = value;
+
+  const slider = document.querySelectorAll('.dr-vol-slider')[r];
+  const fill = slider ? slider.querySelector('.dr-vol-fill') : null;
+  if (fill) fill.style.width = (value * 100) + '%';
+
+  const gainNode = drumTrackGain[r];
+  if (!gainNode) return;
+  const param = gainNode.gain;
+
+  let ac = null;
+  try { ac = Tone.getContext().rawContext; } catch (_) { ac = null; }
+  if (!ac) { param.value = value; return; }
+
+  const now = ac.currentTime;
+  if (options.smooth) {
+    // Smooth interactive move from the currently rendered level to the target.
+    try {
+      if (typeof param.cancelAndHoldAtTime === 'function') {
+        param.cancelAndHoldAtTime(now);
+        param.linearRampToValueAtTime(value, now + 0.012);
+      } else {
+        param.cancelScheduledValues(now);
+        param.setTargetAtTime(value, now, 0.01);
+      }
+    } catch (_) {
+      try { param.setTargetAtTime(value, now, 0.01); } catch (__) { param.value = value; }
+    }
+    return;
+  }
+
+  // Authoritative restore: wipe every leftover automation event/curve first so
+  // an old fader target can never override the pattern's saved volume.
+  try { param.cancelScheduledValues(0); } catch (_) { /* no-op */ }
+  try {
+    param.value = value; // setter is equivalent to setValueAtTime(value, currentTime)
+  } catch (_) {
+    try { param.setValueAtTime(value, now); } catch (__) { /* no-op */ }
+  }
+}
+
+/** Restore a drum pattern into live state (data + audio gains; UI refreshed by callers). */
 function restoreDrumPattern(pattern) {
   for (let r = 0; r < NUM_DRUM_ROWS; r++) {
     for (let s = 0; s < STEPS; s++) drumGrid[r][s] = pattern.drumGrid[r][s];
-    drumMuted[r] = pattern.drumMuted[r];
-    drumTrackVolume[r] = pattern.drumTrackVolume[r];
-    if (drumTrackGain[r]) {
-      drumTrackGain[r].gain.value = pattern.drumTrackVolume[r];
-    }
+    drumMuted[r] = !!pattern.drumMuted[r];
+    const savedVol = pattern.drumTrackVolume[r];
+    setDrumTrackVolume(r, savedVol == null ? 1 : savedVol);
   }
 
   // Drum playback mode
@@ -563,24 +619,77 @@ function queueNotesSwitch(patternId) {
   scheduleHashSync();
 }
 
+/**
+ * Commit a drum pattern switch into live state, audio gains, UI and the URL
+ * hash. Every switch entry point (immediate stopped tap, Stop handler, and the
+ * loop-boundary scheduler callback) goes through here so the invariants cannot
+ * drift between paths.
+ *
+ * With deferGraph the heavier Cytoscape rebuild is aligned to the boundary
+ * audio time via the visual scheduler; the fader/mute UI and thumbnail borders
+ * are updated synchronously so display and state never disagree.
+ */
+function commitDrumPatternSwitch(patternId, options = {}) {
+  const target = drumPatterns.find(p => p.id === patternId);
+  if (!target) return false;
+
+  // restoreDrumPattern copies grid/mute/volume and applies the authoritative
+  // gain values BEFORE the scheduler callback reaches the trigger section, so
+  // the boundary tick already sounds the new pattern with new settings.
+  restoreDrumPattern(target);
+  activeDrumPatternId = patternId;
+
+  // Synchronous UI reconciliation (fader fills, mute buttons, cell states).
+  refreshDrumUI();
+  syncPatternThumbnailStates();
+  updateDrumsCenterLabel();
+
+  // The committed state must reach the share URL even when the switch was
+  // applied inside the transport callback (the queue-time hash sync only
+  // captured the previous live pattern).
+  scheduleHashSync();
+
+  if (options.deferGraph) {
+    scheduleVisual(() => {
+      updateDrumGraph();
+      rebuildPatternThumbnails();
+      updateDrumsCenterLabel();
+    }, options.audioTime);
+  } else {
+    updateDrumGraph();
+    rebuildPatternThumbnails();
+    updateDrumsCenterLabel();
+  }
+  return true;
+}
+
 /** Queue a drum pattern switch at the next loop boundary. */
 function queueDrumSwitch(patternId) {
-  if (patternId === activeDrumPatternId) return;
+  if (!drumPatterns.some(p => p.id === patternId)) return;
+
   if (!isPlaying) {
-    const target = drumPatterns.find(p => p.id === patternId);
-    if (target) {
-      restoreDrumPattern(target);
-      refreshDrumUI();
-      activeDrumPatternId = patternId;
-      updateDrumGraph();
-      updateDrumsCenterLabel();
-      rebuildPatternThumbnails();
+    // Immediate switch when not playing.
+    if (patternId === activeDrumPatternId) return;
+    commitDrumPatternSwitch(patternId);
+    return;
+  }
+
+  // Playing: the newest tap is the latest intent and wins at the next boundary
+  // (a single pending slot coalesces rapid bursts). Tapping the pattern that is
+  // already live cancels a still-queued switch: otherwise a burst whose last
+  // click lands on the active thumbnail would leave a stale pending target
+  // that applies an unexpected pattern one loop later.
+  if (patternId === activeDrumPatternId) {
+    if (pendingDrumSwitch !== null) {
+      pendingDrumSwitch = null;
+      syncPatternThumbnailStates();
       scheduleHashSync();
     }
     return;
   }
+
   pendingDrumSwitch = patternId;
-  rebuildPatternThumbnails();
+  syncPatternThumbnailStates();
   scheduleHashSync();
 }
 
@@ -720,27 +829,16 @@ function decodeNotesPattern(c) {
 }
 
 function encodeDrumPattern(pat) {
-  const c = {
+  // Always emit all six mute/volume values explicitly. Omitting them when they
+  // looked "default" made the encoded session depend on decoder defaults and
+  // diverge between the live-restore and saved-pattern paths; the arrays are
+  // tiny and LZ-compress well. Decoders still accept legacy omitted fields.
+  return {
     g: encodeGrid(pat.drumGrid, NUM_DRUM_ROWS),
     dm: DMODE_TO_CODE[pat.drumPlaybackMode] || 'f',
+    mu: Array.from({ length: NUM_DRUM_ROWS }, (_, r) => pat.drumMuted[r] ? 1 : 0),
+    tv: Array.from({ length: NUM_DRUM_ROWS }, (_, r) => rd(pat.drumTrackVolume[r])),
   };
-  // Mutes — only include if any are true
-  const mArr = [];
-  let anyMute = false;
-  for (let r = 0; r < NUM_DRUM_ROWS; r++) {
-    mArr.push(pat.drumMuted[r] ? 1 : 0);
-    if (pat.drumMuted[r]) anyMute = true;
-  }
-  if (anyMute) c.mu = mArr;
-  // Volumes — only include if any differ from 1
-  const vArr = [];
-  let anyVol = false;
-  for (let r = 0; r < NUM_DRUM_ROWS; r++) {
-    vArr.push(rd(pat.drumTrackVolume[r]));
-    if (pat.drumTrackVolume[r] !== 1) anyVol = true;
-  }
-  if (anyVol) c.tv = vArr;
-  return c;
 }
 
 function decodeDrumPattern(c) {
@@ -962,6 +1060,23 @@ function rebuildPatternThumbnails() {
   updateSaveNewButtonState();
 }
 
+/**
+ * Cheaply refresh only the active/pending border classes of existing pattern
+ * thumbnails. Used by queue taps (including bursts of rapid switches) so the
+ * graph never needs a full Cytoscape rebuild on every click.
+ */
+function syncPatternThumbnailStates() {
+  if (!cy) return;
+  cy.nodes('.pattern-thumb').forEach(node => {
+    const pid   = node.data('patternId');
+    const ptype = node.data('patternType');
+    const isActive  = ptype === 'notes' ? pid === activeNotesPatternId : pid === activeDrumPatternId;
+    const isPending = pid === pendingNotesSwitch || pid === pendingDrumSwitch;
+    node.toggleClass('pattern-active', !!isActive);
+    node.toggleClass('pattern-pending', !!isPending);
+  });
+}
+
 // ═══════════════════════════════════════════════════════════
 // A. PIANO ROLL
 // ═══════════════════════════════════════════════════════════
@@ -1093,16 +1208,13 @@ function buildLoop() {
       }, time);
     }
     if (seqPosition === 0 && pendingDrumSwitch !== null) {
-      const target = drumPatterns.find(p => p.id === pendingDrumSwitch);
-      if (target) restoreDrumPattern(target);
-      activeDrumPatternId = pendingDrumSwitch;
+      const switchId = pendingDrumSwitch;
+      // Clear before commit: commit may schedule hash/visual work and the next
+      // boundary must not re-enter this switch. Restore + gain apply happen
+      // synchronously here, BEFORE the drum trigger loop below, so the boundary
+      // tick has no old-pattern mute/volume residue.
       pendingDrumSwitch = null;
-      scheduleVisual(() => {
-        refreshDrumUI();
-        updateDrumGraph();
-        updateDrumsCenterLabel();
-        rebuildPatternThumbnails();
-      }, time);
+      commitDrumPatternSwitch(switchId, { deferGraph: true, audioTime: time });
     }
 
     const step = activeStepArray[seqPosition];
@@ -1287,6 +1399,12 @@ function scheduleVisual(cb, time) {
 async function play() {
   if (isPlaying) return;
   await Tone.start();
+  // Re-assert every drum track gain from the logical state at transport start.
+  // This anchors the AudioParam timeline to drumTrackVolume on every Play, so
+  // repeated play/stop cycles and a freshly restored share link can never start
+  // playback with a stale or drifted fader level. Mutes are read live in the
+  // trigger loop, so no extra step is needed for them.
+  for (let r = 0; r < NUM_DRUM_ROWS; r++) setDrumTrackVolume(r, drumTrackVolume[r]);
   Tone.Transport.bpm.value = Number(document.getElementById('bpm').value) || 120;
   // Restart metronome loop so beat 1 always lands on the first tick of playback
   if (metronomeEnabled) startMetronomeLoop();
@@ -1316,13 +1434,9 @@ function stop() {
     rebuildPatternThumbnails();
   }
   if (pendingDrumSwitch !== null) {
-    const target = drumPatterns.find(p => p.id === pendingDrumSwitch);
-    if (target) { restoreDrumPattern(target); refreshDrumUI(); }
-    activeDrumPatternId = pendingDrumSwitch;
+    const switchId = pendingDrumSwitch;
     pendingDrumSwitch = null;
-    updateDrumGraph();
-    updateDrumsCenterLabel();
-    rebuildPatternThumbnails();
+    commitDrumPatternSwitch(switchId);
   }
   document.querySelectorAll('.step-cell.playhead').forEach(el => el.classList.remove('playhead'));
   prevPlayingNodes.forEach(n => n.removeClass('playing'));
@@ -1646,9 +1760,7 @@ function buildDrumRoll() {
       const setVol = (clientX) => {
         const rect = volSlider.getBoundingClientRect();
         const vol = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-        drumTrackVolume[r] = vol;
-        drumTrackGain[r].gain.setTargetAtTime(vol, Tone.getContext().rawContext.currentTime, 0.01);
-        fill.style.width = (vol * 100) + '%';
+        setDrumTrackVolume(r, vol, { smooth: true });
       };
       setVol(e.clientX);
       const onMove = (me) => setVol(me.clientX);
@@ -1661,9 +1773,7 @@ function buildDrumRoll() {
       const setVol = (clientX) => {
         const rect = volSlider.getBoundingClientRect();
         const vol = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-        drumTrackVolume[r] = vol;
-        drumTrackGain[r].gain.setTargetAtTime(vol, Tone.getContext().rawContext.currentTime, 0.01);
-        fill.style.width = (vol * 100) + '%';
+        setDrumTrackVolume(r, vol, { smooth: true });
       };
       setVol(e.touches[0].clientX);
       const onMove = (te) => setVol(te.touches[0].clientX);
