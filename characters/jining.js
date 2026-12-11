@@ -14,7 +14,9 @@ registerSkill('orbitSwords', {
         const sx=f.x+Math.cos(ang)*s.orbitR, sy=f.y+Math.sin(ang)*s.orbitR;
         for(const e of f.enemies()){
           if(Math.hypot(e.x-sx,e.y-sy) < e.r+6)
-            damage(e, dmg, f.sk.swordCd, e.id+'_'+k, SWORD_CD, f);
+            // 冷却键用目标的 uid 而不是角色 id：分裂出的细胞共享同一个 id，
+            // 用 id 会让一把剑打了细胞 A 之后连细胞 B 也一起免伤
+            damage(e, dmg, f.sk.swordCd, e.uid+'_'+k, SWORD_CD, f);
         }
       }
       f.sk.t-=dt;

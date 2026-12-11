@@ -7,19 +7,36 @@ function cicadaRewind(f, s){
   let snap=null;
   for(const h of (f.sk.hist||[])){ if(battleT - h.t >= back){ snap=h; } else break; }
   if(!snap) return false;                                   // 历史不够深，放不出来
+  const inSnap=new Set();
   for(const r of snap.list){
-    if(!fighters.includes(r.u)) continue;                   // 期间新生成的单位不回溯
+    inSnap.add(r.u);
     r.u.x=r.x; r.u.y=r.y; r.u.shield=r.shield;
     r.u.hp=Math.min(r.u.maxHp, r.hp);                       // 死者也会被拉回来 → 复活
+    // 尸体压缩（见 engine.js update）可能已把他移出 fighters：复活 = 重新放回场上
+    if(r.u.hp>0 && !fighters.includes(r.u)) fighters.push(r.u);
   }
+  // 快照之后才诞生的单位（分裂出的新细胞、新召唤物）：那一刻并不存在，同步抹除。
+  // 否则「母体血量回到分裂前、分裂出的细胞却还在」——细胞数量、总血与菌落进度互相矛盾。
+  for(const u of fighters){ if(!inSnap.has(u)) u.hp=0; }
+  // 菌落进度（累计伤害 / 已用分裂次数）跟着细胞一起回到同一时刻：
+  // 血回来了，分裂次数也退回来；被救活的菌落还能按剩余额度继续分裂。
+  if(snap.cols) for(const c of snap.cols){ c.col.dmg=c.dmg; c.col.splitsUsed=c.splitsUsed; }
   f.sk.uses++; f.sk.flash=0.5; f.sk.t=s.cd;
   f.sk.hist=[];                                             // 回溯后历史作废，重新积累
   return true;
 }
 registerSkill('chronoCicada', {
   ai:'kite', beamColor:'170,255,190',
-  // 团灭挽救：己方全灭时，即使方源自己已阵亡也能发动（不吃冷却，但消耗次数且需要足够历史）
-  onWipe(f, s){ return cicadaRewind(f, s); },
+  // 团灭挽救：己方全灭时，即使方源自己已阵亡也能发动（不吃冷却，但消耗次数且需要足够历史）。
+  // 只有真的把己方非召唤单位救活才算挽回成功；空放（历史里那一刻己方也已全灭）
+  // 不算数——退回这次消耗，让判负正常发生，结算结果与场上实际存活一致。
+  onWipe(f, s){
+    const before=f.sk.uses||0;
+    if(!cicadaRewind(f, s)) return false;
+    if(teamAlive(f.team)) return true;
+    f.sk.uses=before;
+    return false;
+  },
   init:(s)=>s.cd,
   cd:(f,s)=>({t:f.sk.t, total:s.cd}),
   // ---------- 2) 持续记录全场快照（位置/血量/护盾）----------
@@ -27,7 +44,15 @@ registerSkill('chronoCicada', {
   // 之后 onWipe 发动时会一路退回那个时间点（实测退了 8~12 秒，而规格只有 1~5 秒）。
   tickAlways(f, dt, s){
     if(!f.sk.hist) f.sk.hist=[];
-    f.sk.hist.push({ t:battleT, list:fighters.map(u=>({u, x:u.x, y:u.y, hp:u.hp, shield:u.shield})) });
+    // 快照 = 全场单位的位置/血量/护盾 + 每个菌落的进度（累计伤害/已用分裂次数）。
+    // 菌落对象是全体细胞共享的引用，按引用去重后每帧只存一份。
+    const cols=[]; const seen=new Set();
+    for(const u of fighters){
+      const col=u.colony;
+      if(col && !seen.has(col)){ seen.add(col); cols.push({col, dmg:col.dmg, splitsUsed:col.splitsUsed}); }
+    }
+    f.sk.hist.push({ t:battleT, cols,
+      list:fighters.map(u=>({u, x:u.x, y:u.y, hp:u.hp, shield:u.shield})) });
     const maxBack = s.depths[0];
     while(f.sk.hist.length && battleT - f.sk.hist[0].t > maxBack + 0.5) f.sk.hist.shift();
   },

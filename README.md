@@ -104,7 +104,7 @@ Open **`index.html`** in any modern browser (double-click it), or just visit the
 | 方寒 Fang Han | 永生 Immortality | Eternal — max HP keeps growing all match |
 | 李越 Li Yue | 超时空穿越 Cross-Time Traveller | Time rewind — snaps HP & position back 4 seconds |
 | 古月方源 Fang Yuan | 蛊真人 Reverend Insanity | Spring Autumn Cicada — rewinds the WHOLE field 5→4→3→2→1s (5 uses), **reviving anyone who died in that window**; his own +5%/s growth is never undone |
-| 细胞博士 Dr. Cell | 原创·哈利 Original by Harry | Mitosis — takes no HP damage; every hit splits it into two frailer cells, same-type cells fuse on contact. A community-contributed hero + the first **pluggable mechanic** |
+| 细胞博士 Dr. Cell | 原创·哈利 Original by Harry | Mitosis — the colony shares one damage pool; every 20% of max HP lost splits the fattest cell in two (HP conserved, ≤4 splits, ≤8 cells). A community-contributed hero + the first **pluggable mechanic** |
 
 Adding a hero = one new file in `characters/` + **one line in `manifest.js`** (never touch `index.html`). See **Project structure** below.
 加角色 = `characters/` 里加一个文件 + **在 `manifest.js` 里加一行**（不用动 index.html），详见下方「项目结构」。
@@ -149,6 +149,8 @@ js/emblems.js       ← 角色图腾（纯 Canvas 矢量，零素材）
 mechanics/*.js      ← 可插拔机制（如 mitosis 细胞分裂），用引擎钩子实现，不改引擎
 characters/*.js     ← 一个角色一个文件（数据 + 英文翻译 + 自己的技能实现）
 maps/*.js           ← 一张地图一个文件 × 8
+tests/headless.test.js ← 无浏览器回归测试（node tests/headless.test.js，零依赖）：
+                      分裂/回溯/召唤/胜负判定同一条链 + 全角色冒烟
 
 cover.html          ← 工具：生成 itch.io 封面图（不是游戏的一部分）
 logo.html           ← 工具：生成 logo / 字标 / favicon

@@ -376,6 +376,7 @@ function tier(kind, key){ return M[kind][key]; }
 
 class Fighter{
   constructor(c, team, x, y){
+    this.uid = ++Fighter._uid;   // 稳定身份：冷却表按它索引， fighters 数组压缩/增删后不错位
     this.c=c; this.team=team; this.id=c.id;
     this.r = tier('size', c.size);
     // 血量/撞击：默认走档位；也允许 hpRaw/contactRaw 直接给精确值（机制型角色用）
@@ -424,6 +425,7 @@ class Fighter{
     return best;
   }
 }
+Fighter._uid=0;
 
 function startBattle(){
   fighters=[]; projectiles=[]; swords=[]; explosions=[]; meteors=[]; bullets=[]; bolts=[]; pendingSpawns=[]; battleT=0;
@@ -471,11 +473,17 @@ function runHeadlessMatch(idL, idR, ts){
   let winner='draw';
   for(let s=0;s<maxSteps;s++){
     update(0.016);
-    const l=teamAlive('L'), r=teamAlive('R');
-    if(!l||!r){ winner=(l&&!r)?idL : (r&&!l)?idR : 'draw'; break; }
+    let l=teamAlive('L'), r=teamAlive('R');
+    if(!l||!r){
+      // 与正式结算同一条团灭挽救链（春秋蝉等）：救得回来就继续打，
+      // 保证强度测试台与实战的胜负判定一致
+      if(!l && tryWipeSave('L')) l=true;
+      if(!r && tryWipeSave('R')) r=true;
+      if(!l||!r){ winner=(l&&!r)?idL : (r&&!l)?idR : 'draw'; break; }
+    }
   }
-  if(winner==='draw'){                     // 超时：按剩余血量%(含盾)判
-    const frac=team=>{ let x=0,n=0; for(const f of fighters) if(f.team===team&&f.alive()){
+  if(winner==='draw'){                     // 超时：按剩余血量%(含盾)判，召唤物不算
+    const frac=team=>{ let x=0,n=0; for(const f of fighters) if(f.team===team&&f.alive()&&!f.isSummon){
       x+=(f.hp+f.shield)/(f.maxHp+f.maxShield); n++; } return n? x/n : 0; };
     const fl=frac('L'), fr=frac('R');
     winner = Math.abs(fl-fr)<0.02 ? 'draw' : (fl>fr? idL : idR);
@@ -639,9 +647,10 @@ function update(dt){
         // 沿法线反射速度，再归一化回各自恒定速度
         reflect(a,nx,ny); reflect(b,-nx,-ny);
         // 敌对 → 双方结算接触伤害（各自带冷却，防止贴脸瞬间清血）
+        // 冷却键用攻击方的 uid 而不是数组下标：分裂新细胞、尸体压缩都会改变下标
         if(a.team!==b.team){
-          damage(b, a.contact, b.cd, 'ct_'+i, a.contactCD, a);
-          damage(a, b.contact, a.cd, 'ct_'+j, b.contactCD, b);
+          damage(b, a.contact, b.cd, 'ct_'+a.uid, a.contactCD, a);
+          damage(a, b.contact, a.cd, 'ct_'+b.uid, b.contactCD, b);
         } else {
           // 同队相撞 → 蓝银缠绕蔓延：被缠者传染给未被缠的队友（0.8倍衰减，自限）
           if(a.entTag && a.slowT>0 && b.slowT<=0) spreadEnt(a,b);
@@ -679,6 +688,12 @@ function update(dt){
       f.dodgeT=Math.max(f.dodgeT,0.8);            // 复活瞬间短暂闪避
     }
   }
+  // --- 尸体压缩：死单位（召唤物、分裂细胞、普通尸体）只增不减会让每帧遍历和
+  // O(n²) 碰撞随对局时长持续变慢。带 onWipe 的技能（春秋蝉）要靠尸体触发团灭挽救，
+  // 必须保留；其余死者移出 fighters —— 春秋蝉的回溯快照里仍引用着他们，
+  // 真要复活时会重新放回场上（见 characters/fangyuan.js cicadaRewind）。---
+  if(fighters.some(f=>!f.alive() && !(SKILLS[f.c.skill.type]||{}).onWipe))
+    fighters = fighters.filter(f=>f.alive() || (SKILLS[f.c.skill.type]||{}).onWipe);
   // --- 胜负判定 ---
   battleT+=dt;
   if(!headless) checkEnd();   // 测试台自行判定，不走正式结算/不记录STATS
@@ -825,8 +840,19 @@ function teamLabel(side){        // 队伍描述："纪宁×2+萧炎"
   const cnt={}; teams[side].forEach(id=>cnt[id]=(cnt[id]||0)+1);
   return Object.entries(cnt).map(([id,n])=> nm(id)+(n>1?'×'+n:'')).join('+') || L('空','empty');
 }
-// 召唤物不计入存活判定（否则一方靠随从"不死"）
+// 召唤物不计入存活判定（否则一方靠随从"不死"）。
+// 分裂出的细胞不是召唤物——它们就是本体（菌落）的一部分，算存活。
 function teamAlive(team){ return fighters.some(f=>f.team===team && f.alive() && !f.isSummon); }
+// 团灭挽救：给被团灭一方最后一次机会（如春秋蝉全场回溯）。
+// 只有真的把己方非召唤单位救活才算挽回成功——空放技能不算，判负照常发生。
+function tryWipeSave(side){
+  for(const f of fighters){
+    if(f.team!==side || f.isSummon) continue;     // 含已阵亡者：他自己也能被时间拉回
+    const d=SKILLS[f.c.skill.type];
+    if(d && d.onWipe && d.onWipe(f, f.c.skill) && teamAlive(side)) return true;
+  }
+  return false;
+}
 function checkEnd(){
   const lAlive=teamAlive('L');
   const rAlive=teamAlive('R');
@@ -836,19 +862,15 @@ function checkEnd(){
   if(!timeout){
     for(const side of ['L','R']){
       if(side==='L'? lAlive : rAlive) continue;       // 这一方没被团灭
-      for(const f of fighters){
-        if(f.team!==side || f.isSummon) continue;     // 含已阵亡者：他自己也能被时间拉回
-        const d=SKILLS[f.c.skill.type];
-        if(d && d.onWipe && d.onWipe(f, f.c.skill)) return;   // 挽回成功，比赛继续
-      }
+      if(tryWipeSave(side)) return;                   // 挽回成功，比赛继续
     }
   }
   running=false; lastWinSide=null;
   const nmL=L('左方 ','Left ')+teamLabel('L'), nmR=L('右方 ','Right ')+teamLabel('R');
   const TO=L('时间到 · ','Time · '), LEAD=L(' 血量领先',' leads on HP');
   let winner, wIds, lIds;
-  if(lAlive&&rAlive){                    // 超时：比剩余血量%（含护盾）
-    const frac=team=>{ let s=0,n=0; for(const f of fighters) if(f.team===team&&f.alive()){
+  if(lAlive&&rAlive){                    // 超时：比剩余血量%（含护盾），召唤物不算
+    const frac=team=>{ let s=0,n=0; for(const f of fighters) if(f.team===team&&f.alive()&&!f.isSummon){
       s+=(f.hp+f.shield)/(f.maxHp+f.maxShield); n++; } return n? s/n : 0; };
     const fl=frac('L'), fr=frac('R');
     if(Math.abs(fl-fr)<0.02){ winner=TO+L('平局','Draw'); wIds=[]; lIds=[...teams.L,...teams.R]; }
