@@ -202,13 +202,16 @@ export class Exterior {
   readonly group = new THREE.Group();
   private cars: { obj: THREE.Group; speed: number; lane: number; x: number }[] = [];
   private amb!: { group: THREE.Group; red: THREE.MeshStandardMaterial; blue: THREE.MeshStandardMaterial };
-  private lampMat = glow('#ffd59a', 0).clone();
-  private poolMat: THREE.MeshBasicMaterial;
-  private windowMat = glow('#ffcf7a', 0).clone();
+  readonly lampMat = glow('#ffd59a', 0).clone();
+  readonly poolMat: THREE.MeshBasicMaterial;
+  readonly windowMat = glow('#ffcf7a', 0).clone();
   private waterMat!: THREE.MeshPhysicalMaterial;
   private signMat!: THREE.MeshStandardMaterial;
-  private fountainLights = glow('#7fe0ff', 0).clone();
+  readonly fountainLights = glow('#7fe0ff', 0).clone();
   private grass: THREE.InstancedMesh | null = null;
+  /** ground light pools under street lamps; only present while the preset enables them */
+  private lightPoolMesh: THREE.InstancedMesh | null = null;
+  private lightPoolMats: THREE.Matrix4[] = [];
 
   readonly theme: Theme;
   private b: BuildingRect;
@@ -487,13 +490,34 @@ export class Exterior {
       this.group.add(bake(g));
       pools.push(new THREE.Matrix4().compose(new THREE.Vector3(x, 0.06, 31.2), new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.PI / 2, 0, 0)), new THREE.Vector3(5, 5, 1)));
     }
-    if (this.preset.lightPools) {
-      const im = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), this.poolMat, pools.length);
-      pools.forEach((p, i) => im.setMatrixAt(i, p));
-      im.renderOrder = 2;
-      this.group.add(im);
+    this.lightPoolMats = pools;
+    if (this.preset.lightPools) this.buildLightPools();
+  }
+
+  /** Add or remove the additive ground-glow meshes so the preset toggle takes effect immediately. */
+  setLightPools(enabled: boolean) {
+    if (enabled === !!this.lightPoolMesh) return;
+    if (enabled) {
+      this.buildLightPools();
+    } else if (this.lightPoolMesh) {
+      this.group.remove(this.lightPoolMesh);
+      this.lightPoolMesh.dispose();
+      this.lightPoolMesh = null;
     }
   }
+
+  private buildLightPools() {
+    if (this.lightPoolMesh || this.lightPoolMats.length === 0) return;
+    const im = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), this.poolMat, this.lightPoolMats.length);
+    this.lightPoolMats.forEach((p, i) => im.setMatrixAt(i, p));
+    im.renderOrder = 2;
+    im.frustumCulled = false;
+    this.lightPoolMesh = im;
+    this.group.add(im);
+  }
+
+  get poolMeshPresent() { return !!this.lightPoolMesh; }
+  get poolCount() { return this.lightPoolMesh?.count ?? 0; }
 
   private vehicles() {
     const r = rng(5);

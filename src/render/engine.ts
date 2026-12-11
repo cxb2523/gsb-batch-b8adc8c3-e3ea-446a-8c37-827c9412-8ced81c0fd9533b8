@@ -106,12 +106,17 @@ export class Engine {
     this.sky = new Sky(this.scene, this.preset.shadow);
     this.post = this.makePost();
     this.resize();
-    window.addEventListener('resize', () => this.resize());
+    window.addEventListener('resize', this.onWindowResize);
   }
+
+  private onWindowResize = () => this.resize();
 
   get camera() {
     return this.rig.camera;
   }
+
+  /** Test/debug access to the post-processing stack. */
+  get postStack() { return this.post; }
 
   private makePost() {
     return buildPost(this.renderer, this.scene, this.rig.camera, this.preset, innerWidth, innerHeight);
@@ -124,6 +129,9 @@ export class Engine {
     this.renderScale = 1;
     this.sky.configureShadow(this.preset.shadow);
     this.renderer.shadowMap.enabled = this.preset.shadow > 0;
+    // force a shadow render on the next frame regardless of the every-other-frame policy,
+    // otherwise the first frames after a switch keep the previous preset's shadow map
+    this.shadowDirty = true;
     this.scene.traverse((o) => {
       const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
       if (!m) return;
@@ -141,6 +149,9 @@ export class Engine {
     this.renderer.setSize(w, h);
     this.post.composer.setSize(w, h);
     this.rig.setAspect(w / h);
+    // the shadow camera/projection is unaffected by viewport size, but a fresh render keeps
+    // the map in step with the new projection instead of showing a stale frame for one tick
+    if (this.renderer.shadowMap.enabled) this.shadowDirty = true;
   }
 
   /**
@@ -176,6 +187,8 @@ export class Engine {
   }
 
   private frameNo = 0;
+  /** set when the shadow map must be refreshed on the next frame (quality switch, resize) */
+  private shadowDirty = true;
 
   render(dt: number) {
     this.adapt(dt);
@@ -183,7 +196,8 @@ export class Engine {
     // below Ultra, refresh the shadow map every other frame: moving shadows at 30 Hz are hard to spot
     const sm = this.renderer.shadowMap;
     sm.autoUpdate = false;
-    sm.needsUpdate = this.quality === 'ultra' || this.frameNo++ % 2 === 0;
+    sm.needsUpdate = this.shadowDirty || this.quality === 'ultra' || this.frameNo++ % 2 === 0;
+    this.shadowDirty = false;
     this.post.composer.render(dt);
   }
 }

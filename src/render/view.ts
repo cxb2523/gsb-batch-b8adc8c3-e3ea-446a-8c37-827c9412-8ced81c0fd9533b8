@@ -46,6 +46,7 @@ export class View {
   todOverride: number | null = null;
   weather = { rain: 0, snow: 0, target: 'clear' as 'clear' | 'rain' | 'snow', next: 40 };
   weatherOverride: 'clear' | 'rain' | 'snow' | null = null;
+  private lastWeatherTarget: string | null = null;
   private scenarioWeather: 'snow' | 'rain' | null = null;
   onEvent: ((e: SimEvent) => void)[] = [];
   private started = false;
@@ -59,11 +60,18 @@ export class View {
     this.items = new ItemsView(engine.scene);
     this.chars = new Characters(engine.scene);
     this.particles = new Particles(engine.scene, engine.preset.particles);
+    this.particles.setBuildingBounds(world.grid.building);
     this.floaters = new Floaters(overlay, engine.camera);
     this.litter = new LitterView(engine.scene);
     engine.rig.onYawStep = (q) => this.building.setQuadrant(q);
     this.building.setQuadrant(engine.rig.quadrant());
-    engine.onQualityChange.push(() => this.exterior.setGrass(engine.preset.grass));
+    engine.onQualityChange.push(() => {
+      // every preset-dependent view must follow the switch immediately, with no old-tier leftovers
+      this.exterior.setGrass(engine.preset.grass);
+      this.exterior.setLightPools(engine.preset.lightPools);
+      this.building.applyPreset(engine.preset);
+      this.particles.setBudget(engine.preset.particles);
+    });
     this.items.onEmit = (kind, p, rate, dt) => this.particles.emit(`${kind}:${p.x.toFixed(1)},${p.z.toFixed(1)}`, kind as PKind, p, rate, dt);
     this.items.onLanded = (x, z) => { this.particles.dustRing(x, z, 16, 0.5); this.engine.rig.shake(0.12); };
     this.chars.onEmit = (kind, p, rate, dt) => this.particles.emit(`c:${kind}:${p.x.toFixed(0)},${p.z.toFixed(0)}`, kind === 'bubble' ? 'soap' : kind, p, rate, dt, kind === 'snow' ? 0.35 : 0.25);
@@ -211,25 +219,44 @@ export class View {
       w.next = 50 + Math.random() * 70;
     }
     const target = this.weatherOverride ?? this.scenarioWeather ?? w.target;
+    if (target !== this.lastWeatherTarget) {
+      // the previous weather kind gets a short retirement window rather than lingering through the cross-fade
+      if (this.lastWeatherTarget === 'rain') this.particles.retireWeather('rain');
+      if (this.lastWeatherTarget === 'snow') this.particles.retireWeather('snow');
+      this.lastWeatherTarget = target;
+    }
     const k = 1 - Math.exp(-0.4 * dt);
     w.rain += ((target === 'rain' ? 1 : 0) - w.rain) * k;
     w.snow += ((target === 'snow' ? 1 : 0) - w.snow) * k;
     if (this.weatherOverride) { w.rain = target === 'rain' ? 1 : w.rain; w.snow = target === 'snow' ? 1 : w.snow; }
+    // switching directly between rain and snow must not leave both kinds emitting at once:
+    // suppress the outgoing kind once it is clearly fading
+    const rainActive = w.rain > 0.02 && target !== 'snow';
+    const snowActive = w.snow > 0.02 && target !== 'rain';
     const c = this.engine.rig.target;
     const b = this.world.grid.building;
+    // cover roughly the same world area regardless of window aspect: width stretches on wide screens
+    const aspect = Math.max(0.5, this.engine.camera.aspect);
+    const spanX = 30 * Math.max(1, aspect / (16 / 9));
+    const spanZ = 25;
     const spawnOutside = (kind: PKind, rate: number) => {
       let n = rate * dt;
-      while (n > 0) {
+      // a hard cap on spawn attempts per frame keeps stalls from producing particle bursts
+      let attempts = 0;
+      while (n > 0 && attempts < 64) {
+        attempts++;
         if (n < 1 && Math.random() > n) break;
         n -= 1;
-        const x = c.x + (Math.random() - 0.5) * 60, z = c.z + (Math.random() - 0.5) * 50;
-        if (x > b.x - 0.2 && x < b.x + b.w + 0.2 && z > b.z - 0.2 && z < b.z + b.h + 0.2) continue;
+        const x = c.x + (Math.random() - 0.5) * spanX * 2, z = c.z + (Math.random() - 0.5) * spanZ * 2;
+        // reject with a margin around the full building footprint so wind-blown streaks never
+        // cross interior space or clip through walls
+        if (x > b.x - 0.6 && x < b.x + b.w + 0.6 && z > b.z - 0.6 && z < b.z + b.h + 0.6) continue;
         this.particles.spawn(kind, this.v.set(x, kind === 'rain' ? 6 + Math.random() * 3 : 4 + Math.random() * 3, z), kind === 'rain' ? new THREE.Vector3(0.6, -10, 0.2) : new THREE.Vector3((Math.random() - 0.5) * 0.4, -0.6, (Math.random() - 0.5) * 0.4));
       }
     };
     const budget = this.engine.preset.particles / 2500;
-    if (w.rain > 0.02) spawnOutside('rain', 700 * w.rain * budget);
-    if (w.snow > 0.02) spawnOutside('snow', 260 * w.snow * budget);
+    if (rainActive) spawnOutside('rain', 700 * w.rain * budget);
+    if (snowActive) spawnOutside('snow', 260 * w.snow * budget);
     this.engine.sky.overcast = Math.max(w.rain, w.snow * 0.7);
   }
 

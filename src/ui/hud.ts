@@ -315,7 +315,7 @@ export class Hud {
       this.inspectorHtml = '';
     }
     if (ds.q) { this.d.engine.setQuality(ds.q as Quality); this.renderTray(true); this.toast(`Graphics set to ${QUALITY_NAMES[ds.q as Quality]}.`, 'info'); }
-    if (ds.weather) { this.d.setWeather(ds.weather === 'auto' ? null : (ds.weather as 'rain')); this.renderTray(true); }
+    if (ds.weather) { this.d.setWeather(ds.weather === 'auto' ? null : (ds.weather as 'clear' | 'rain' | 'snow')); this.renderTray(true); }
     if (ds.act === 'autores') { this.d.engine.autoRes = !this.d.engine.autoRes; if (!this.d.engine.autoRes) { this.d.engine.renderScale = 1; this.d.engine.resize(); } this.renderTray(true); }
     if (ds.act === 'fps') { this.showFps = !this.showFps; this.el.fps.hidden = !this.showFps; this.renderTray(true); }
     if (ds.act === 'start') { (t.closest('.welcome') as HTMLElement)?.remove(); this.d.sfx.play('cure'); this.d.setSpeed(1); }

@@ -125,8 +125,12 @@ export class Sky {
 
   configureShadow(size: number) {
     this.sun.castShadow = size > 0;
-    if (size <= 0) return;
     const s = this.sun.shadow;
+    // always release the previous render target: when switching to a shadowless preset the
+    // early return below would otherwise leave the old (possibly 4K) map allocated on the GPU
+    s.map?.dispose();
+    (s as unknown as { map: null }).map = null;
+    if (size <= 0) return;
     s.mapSize.set(size, size);
     const cam = s.camera;
     cam.left = -34; cam.right = 34; cam.top = 34; cam.bottom = -34; cam.near = 1; cam.far = 140;
@@ -134,8 +138,6 @@ export class Sky {
     s.normalBias = 0.025;
     s.radius = size >= 4096 ? 4 : 3;
     s.blurSamples = 12;
-    s.map?.dispose();
-    (s as unknown as { map: null }).map = null;
     cam.updateProjectionMatrix();
   }
 

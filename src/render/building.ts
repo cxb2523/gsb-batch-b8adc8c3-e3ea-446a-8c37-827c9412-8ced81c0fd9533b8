@@ -122,7 +122,7 @@ export class BuildingView {
   private shaftMat: THREE.ShaderMaterial;
   private mats: THREE.InstancedMesh;
   private pools: THREE.InstancedMesh;
-  private poolMat: THREE.MeshBasicMaterial;
+  readonly poolMat: THREE.MeshBasicMaterial;
   private contact: THREE.InstancedMesh;
   private edges = new Map<string, EdgeRec>();
   private postList: { x: number; z: number; edges: EdgeRec[] }[] = [];
@@ -184,6 +184,25 @@ export class BuildingView {
     this.quadrant = q;
     for (const e of this.edges.values()) e.target = this.targetHeight(e);
   }
+
+  /**
+   * Re-apply a graphics preset: the night light-pool pool and the baked contact shading are
+   * only built when the preset asks for them, so a quality switch must rebuild the decor.
+   * The version/room signature is reset to force sync() to regenerate on the next frame.
+   */
+  applyPreset(preset: Preset) {
+    const changed = preset.lightPools !== this.preset.lightPools || preset.ao !== this.preset.ao;
+    this.preset = preset;
+    if (!changed) return;
+    // AO presets bake weaker contact shading; keep the strip material in step
+    (this.contact.material as THREE.MeshBasicMaterial).opacity = preset.ao === 'off' ? 0.42 : 0.22;
+    this.ver = -1;
+    this.roomsSig = '';
+    this.dirty = true;
+  }
+
+  get poolCount() { return this.pools.count; }
+  get contactOpacity() { return (this.contact.material as THREE.MeshBasicMaterial).opacity; }
 
   private targetHeight(e: EdgeRec): number {
     const yaw = Math.PI / 4 + this.quadrant * (Math.PI / 2);

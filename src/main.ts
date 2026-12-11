@@ -185,6 +185,7 @@ requestAnimationFrame(frame);
 (window as any).__speed = setSpeed;
 (window as any).__sfx = sfx;
 (window as any).__engine = engine;
+(window as any).__view = view;
 (window as any).__input = input;
 (window as any).__world = world;
 (window as any).__screenOf = (x: number, z: number, y = 0) => {

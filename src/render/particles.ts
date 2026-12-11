@@ -95,9 +95,12 @@ class SpritePool {
   private aCol: THREE.InstancedBufferAttribute;
   private aSize: THREE.InstancedBufferAttribute;
   private geo: THREE.InstancedBufferGeometry;
-  private kinds: PKind[];
+  readonly kinds: PKind[];
+  /** logical budget enforced by spawn(); always <= the physical allocation */
+  private cap0: number;
 
-  constructor(readonly cap: number, additive: boolean) {
+  constructor(cap: number, additive: boolean) {
+    this.cap0 = cap;
     const base = new THREE.PlaneGeometry(1, 1);
     this.geo = new THREE.InstancedBufferGeometry();
     this.geo.index = base.index;
@@ -130,9 +133,27 @@ class SpritePool {
   }
 
   get count() { return this.n; }
+  get cap() { return this.cap0; }
+
+  /** Debug/test access to live positions. */
+  get debugPos() { return this.pos; }
+  get debugKind() { return this.kind; }
+
+  /**
+   * Optional world-space kill test, checked after integration. Used to remove weather
+   * particles that drift into the building envelope so rain and snow never render indoors
+   * or clip through walls; gameplay particles are never affected.
+   */
+  killTest: ((x: number, y: number, z: number, kind: PKind) => boolean) | null = null;
+
+  /** Cut remaining life of every particle of one kind (used to retire outgoing weather fast). */
+  retireKind(kind: PKind, maxLife: number) {
+    const ki = this.kinds.indexOf(kind);
+    for (let i = 0; i < this.n; i++) if (this.kind[i] === ki && this.life[i] > maxLife) this.life[i] = maxLife;
+  }
 
   spawn(kind: PKind, p: THREE.Vector3, v: THREE.Vector3, color?: THREE.Color) {
-    if (this.n >= this.cap) return;
+    if (this.n >= this.cap0) return;
     const d = KINDS[kind];
     const i = this.n++;
     this.pos.set([p.x, p.y, p.z], i * 3);
@@ -145,6 +166,21 @@ class SpritePool {
     this.colr.set([c.r, c.g, c.b], i * 3);
   }
 
+  /**
+   * Change the logical budget. The backing arrays stay allocated at their maximum size, so
+   * repeated quality switches neither churn GPU buffers nor leak them; live particles above
+   * the new budget are dropped immediately and the draw count is clamped on the next frame.
+   */
+  setCap(newCap: number) {
+    newCap = Math.max(1, Math.floor(newCap));
+    if (newCap === this.cap0) return;
+    this.cap0 = newCap;
+    if (this.n > newCap) {
+      this.n = newCap;
+      this.geo.instanceCount = newCap;
+    }
+  }
+
   update(dt: number) {
     let w = 0;
     for (let i = 0; i < this.n; i++) {
@@ -155,6 +191,7 @@ class SpritePool {
       let vx = this.vel[i * 3] * k, vy = this.vel[i * 3 + 1] * k - d.gravity * dt, vz = this.vel[i * 3 + 2] * k;
       let px = this.pos[i * 3] + vx * dt, py = this.pos[i * 3 + 1] + vy * dt, pz = this.pos[i * 3 + 2] + vz * dt;
       if (py < 0.02 && d.gravity > 0) { py = 0.02; vy *= -0.2; vx *= 0.5; vz *= 0.5; if (d.stretch) this.life[i] = Math.min(this.life[i], 0.05); }
+      if (this.killTest?.(px, py, pz, this.kinds[this.kind[i]])) continue;
       const t = 1 - this.life[i] / this.max[i];
       this.size[i] *= 1 + d.grow * dt;
       // compact the pool in place
@@ -190,18 +227,31 @@ class SolidPool {
   private items: { p: THREE.Vector3; v: THREE.Vector3; r: THREE.Euler; spin: THREE.Vector3; life: number; max: number; s: number; flutter: boolean }[] = [];
   private m = new THREE.Matrix4();
   private q = new THREE.Quaternion();
-  constructor(geo: THREE.BufferGeometry, mat: THREE.Material, readonly cap: number, private flutter: boolean) {
-    this.mesh = new THREE.InstancedMesh(geo, mat, cap);
+  constructor(geo: THREE.BufferGeometry, mat: THREE.Material, private cap0: number, private flutter: boolean) {
+    this.mesh = new THREE.InstancedMesh(geo, mat, cap0);
     this.mesh.count = 0;
     this.mesh.frustumCulled = false;
     this.mesh.castShadow = true;
   }
+  get cap() { return this.cap0; }
   spawn(p: THREE.Vector3, v: THREE.Vector3, color: THREE.Color | null, life: number, s = 1) {
-    if (this.items.length >= this.cap) return;
+    if (this.items.length >= this.cap0) return;
     const i = this.items.length;
     this.items.push({ p: p.clone(), v: v.clone(), r: new THREE.Euler(Math.random() * 6, Math.random() * 6, Math.random() * 6), spin: new THREE.Vector3((Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14), life, max: life, s, flutter: this.flutter });
     if (color) this.mesh.setColorAt(i, color);
   }
+
+  /** Adjust the logical budget without rebuilding the InstancedMesh (no GPU churn or leaks). */
+  setCap(newCap: number) {
+    newCap = Math.max(1, Math.floor(newCap));
+    if (newCap === this.cap0) return;
+    this.cap0 = newCap;
+    if (this.items.length > newCap) {
+      this.items = this.items.slice(0, newCap);
+      this.mesh.count = newCap;
+    }
+  }
+
   update(dt: number) {
     const keep: typeof this.items = [];
     const cols: THREE.Color[] = [];
@@ -246,17 +296,68 @@ export class Particles {
   private coins: SolidPool;
   private acc = new Map<string, number>();
   private v = new THREE.Vector3();
+  private budget: number;
 
   constructor(scene: THREE.Scene, budget: number) {
-    this.add = new SpritePool(Math.floor(budget * 0.4), true);
-    this.alpha = new SpritePool(Math.floor(budget * 0.6), false);
+    this.budget = budget;
+    // physical storage is fixed at the largest preset so quality switches only move logical caps;
+    // the actual draw count always follows the active preset via setCap()
+    this.add = new SpritePool(1600, true);
+    this.alpha = new SpritePool(2400, false);
+    this.add.setCap(Math.floor(budget * 0.4));
+    this.alpha.setCap(Math.floor(budget * 0.6));
     const confettiMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.4, metalness: 0.1, side: THREE.DoubleSide, emissive: '#222222' });
     this.confetti = new SolidPool(new THREE.PlaneGeometry(0.07, 0.11), confettiMat, 900, true);
     this.confetti.mesh.setColorAt(0, CONFETTI[0]);
     const coinMat = new THREE.MeshStandardMaterial({ color: '#ffcf3a', metalness: 1, roughness: 0.22, emissive: '#7a5200', emissiveIntensity: 0.5 });
     this.coins = new SolidPool(new THREE.CylinderGeometry(0.09, 0.09, 0.025, 20), coinMat, 200, false);
+    this.confetti.setCap(this.solidCap(900));
+    this.coins.setCap(this.solidCap(200));
     this.group.add(this.add.mesh, this.alpha.mesh, this.confetti.mesh, this.coins.mesh);
     scene.add(this.group);
+  }
+
+  /** Solid effect caps scale with the sprite budget but never exceed the authored maximums. */
+  private solidCap(designedMax: number) {
+    return Math.max(24, Math.min(designedMax, Math.round(designedMax * (this.budget / 4000))));
+  }
+
+  /**
+   * Re-apply the active quality preset's particle budget. The logical caps are moved without
+   * touching the fixed backing storage, and any effects over the new cap are dropped
+   * immediately, so switching to a cheaper preset can never leave high-preset counts running.
+   */
+  setBudget(budget: number) {
+    this.budget = budget;
+    this.add.setCap(Math.floor(budget * 0.4));
+    this.alpha.setCap(Math.floor(budget * 0.6));
+    this.confetti.setCap(this.solidCap(900));
+    this.coins.setCap(this.solidCap(200));
+    // emission accumulators from emitters that no longer exist would otherwise grow forever
+    if (this.acc.size > 256) this.acc.clear();
+  }
+
+  get totalCap() { return this.add.cap + this.alpha.cap + this.confetti.cap + this.coins.cap; }
+
+  /**
+   * Confine weather (rain/snow) to the outdoors: any rain or snow particle whose position
+   * enters the axis-aligned building envelope is recycled immediately. Interior gameplay
+   * effects (steam, soap, dust, ...) pass through untouched.
+   */
+  setBuildingBounds(b: { x: number; z: number; w: number; h: number } | null) {
+    if (!b) { this.add.killTest = null; this.alpha.killTest = null; return; }
+    const test = (x: number, _y: number, z: number, kind: PKind) => {
+      if (kind !== 'rain' && kind !== 'snow') return false;
+      return x > b.x - 0.35 && x < b.x + b.w + 0.35 && z > b.z - 0.35 && z < b.z + b.h + 0.35;
+    };
+    this.add.killTest = test;
+    this.alpha.killTest = test;
+  }
+
+  /** Retire live rain/snow quickly so switching weather never shows both kinds together for long. */
+  retireWeather(kind: 'rain' | 'snow') {
+    this.add.retireKind(kind, 0.08);
+    this.alpha.retireKind(kind, 0.08);
   }
 
   spawn(kind: PKind, p: THREE.Vector3, v: THREE.Vector3, color?: THREE.Color) {
@@ -342,4 +443,11 @@ export class Particles {
   get live() {
     return this.add.count + this.alpha.count;
   }
+
+  get addCap() { return this.add.cap; }
+  get alphaCap() { return this.alpha.cap; }
+  get kindNames() { return this.add.kinds; }
+  /** Test/debug access to the sprite pools. */
+  get addPool() { return this.add; }
+  get alphaPool() { return this.alpha; }
 }
