@@ -40,11 +40,23 @@ interface ActiveChop {
 }
 
 interface ActiveDrum {
+  id: DrumVoiceId
+  /** AudioContext time the hit starts sounding (may still be in the future). */
+  time: number
+  velocity: number
   source: AudioBufferSourceNode
   output: GainNode
   nodes: AudioNode[]
+  /** Released or choked: never bring it back. */
   stopped: boolean
+  /** The audio graph has already been disconnected. */
+  cleaned: boolean
 }
+
+/** How long a hit that is already sounding takes to get out of the way of a changed sound. */
+const DRUM_RELEASE_FADE = 0.03
+/** Rendered synthesized drums kept for instant kit switches. Bounded so it cannot grow without limit. */
+const DRUM_RENDER_CACHE = 24
 
 interface RegisteredDrumSample {
   source: AudioBuffer
@@ -91,6 +103,23 @@ const DEFAULT_KIT: DrumKit = {
 
 function clamp(value: number, min: number, max: number): number {
   return Number.isFinite(value) ? Math.max(min, Math.min(max, value)) : min
+}
+
+/**
+ * Whether two voices produce the same audio. LEVEL, PAN and REVERB are applied
+ * per hit, so they don't count: changing them must not re-render or cut off
+ * anything that is already ringing.
+ */
+function sameDrumSound(a: DrumVoice | undefined, b: DrumVoice | undefined): boolean {
+  if (!a || !b) return a === b
+  return (
+    a.sample?.path === b.sample?.path &&
+    a.model === b.model &&
+    a.tune === b.tune &&
+    a.decay === b.decay &&
+    a.tone === b.tone &&
+    a.drive === b.drive
+  )
 }
 
 function holdAt(param: AudioParam, when: number): void {
@@ -183,7 +212,13 @@ export class StudioEngine implements StudioEngineApi {
   private readonly drumBuffers = new Map<DrumVoiceId, AudioBuffer>()
   private readonly drumBufferSignatures = new Map<DrumVoiceId, string>()
   private readonly drumBufferSamples = new Map<DrumVoiceId, boolean>()
+  /** Rendered synthesized drums, keyed by voice + settings, so a kit switch re-renders nothing twice. */
+  private readonly drumRenderCache = new Map<string, AudioBuffer>()
   private readonly drumSamples = new Map<string, RegisteredDrumSample>()
+  /** Hits that have been scheduled or are still ringing, oldest first. */
+  private readonly activeDrums = new Set<ActiveDrum>()
+  /** Number of synthesized drums rendered since the engine started (for tests and diagnostics). */
+  private drumRenders = 0
   private drumInput: GainNode | null = null
   private drumCompressor: DynamicsCompressorNode | null = null
   private drumCrunch: WaveShaperNode | null = null
@@ -387,10 +422,23 @@ export class StudioEngine implements StudioEngineApi {
     for (const synth of this.synths.values()) synth.allNotesOff()
   }
 
+  /**
+   * Swap in a whole kit. Only the voices whose sound actually changed get a new
+   * buffer — switching kits re-renders just the pads that differ, and switching
+   * quickly between kits that share sounds renders nothing twice.
+   */
   setKit(kit: DrumKit): void {
+    const previous = this.kit
     this.kit = structuredClone(kit)
-    this.resolveDrumBuffers()
+    const changed = DRUM_VOICES.filter((id) => !sameDrumSound(previous.voices[id], this.kit.voices[id]))
+    this.resolveDrumBuffers(changed)
+    for (const id of changed) this.releaseDrums(id)
     this.applyDrumBus()
+  }
+
+  /** Count of synthesized drums rendered so far. */
+  get renderedDrumVoices(): number {
+    return this.drumRenders
   }
 
   private resolveDrumBuffers(ids: readonly DrumVoiceId[] = DRUM_VOICES): void {
@@ -409,22 +457,45 @@ export class StudioEngine implements StudioEngineApi {
         this.drumBuffers.set(id, sample)
         this.drumBufferSamples.set(id, true)
       } else {
-        const rendered = renderDrum(id, voice, ctx.sampleRate)
-        const buffer = ctx.createBuffer(1, rendered.length, ctx.sampleRate)
-        buffer.getChannelData(0).set(rendered)
-        this.drumBuffers.set(id, buffer)
+        this.drumBuffers.set(id, this.synthDrumBuffer(id, voice, signature))
         this.drumBufferSamples.set(id, false)
       }
       this.drumBufferSignatures.set(id, signature)
     }
   }
 
+  /** A rendered, full-scale synthesized drum, cached by its settings so a kit switch costs nothing extra. */
+  private synthDrumBuffer(id: DrumVoiceId, voice: DrumVoice, signature: string): AudioBuffer {
+    const ctx = this.ctx!
+    const key = `${id}:${signature}`
+    const cached = this.drumRenderCache.get(key)
+    if (cached) {
+      // Refresh insertion order so the few sounds a song actually uses stay cached.
+      this.drumRenderCache.delete(key)
+      this.drumRenderCache.set(key, cached)
+      return cached
+    }
+    const rendered = renderDrum(id, voice, ctx.sampleRate)
+    const buffer = ctx.createBuffer(1, rendered.length, ctx.sampleRate)
+    buffer.getChannelData(0).set(rendered)
+    this.drumRenders += 1
+    this.drumRenderCache.set(key, buffer)
+    while (this.drumRenderCache.size > DRUM_RENDER_CACHE) {
+      const oldest = this.drumRenderCache.keys().next().value
+      if (oldest === undefined) break
+      this.drumRenderCache.delete(oldest)
+    }
+    return buffer
+  }
+
   setDrumSample(path: string, buffer: AudioBuffer | null): void {
     if (buffer === null) this.drumSamples.delete(path)
-    else this.drumSamples.set(path, { source: buffer, prepared: this.ctx ? this.prepareDrumSample(buffer) : null })
+    else if (this.ctx) this.drumSamples.set(path, { source: buffer, prepared: this.prepareDrumSample(buffer) })
+    else this.drumSamples.set(path, { source: buffer, prepared: null })
     const affected = DRUM_VOICES.filter((id) => this.kit.voices[id]?.sample?.path === path)
     for (const id of affected) this.drumBufferSignatures.delete(id)
     this.resolveDrumBuffers(affected)
+    for (const id of affected) this.releaseDrums(id)
   }
 
   private prepareDrumSample(source: AudioBuffer): AudioBuffer {
@@ -432,24 +503,27 @@ export class StudioEngine implements StudioEngineApi {
     if (!ctx) return source
     const channels = Math.min(2, Math.max(1, source.numberOfChannels))
     let first = source.length
-    let peak = 0
-    for (let i = 0; i < source.length; i++) {
-      for (let channel = 0; channel < channels; channel++) {
-        const value = Math.abs(source.getChannelData(channel)[i] ?? 0)
-        peak = Math.max(peak, value)
-        if (first === source.length && value > 0.001) first = i
+    for (let channel = 0; channel < channels && first === source.length; channel++) {
+      const data = source.getChannelData(channel)
+      for (let i = 0; i < source.length; i++) {
+        if (Math.abs(data[i] ?? 0) > 0.001) {
+          first = i
+          break
+        }
       }
     }
     const trim = Math.max(0, first === source.length ? 0 : first - Math.round(source.sampleRate * 0.001))
     const length = Math.max(1, Math.min(source.length - trim, Math.floor(source.sampleRate * 4)))
     const prepared = ctx.createBuffer(channels, length, source.sampleRate)
-    peak = 0
+    let peak = 0
     for (let channel = 0; channel < channels; channel++) {
       const input = source.getChannelData(channel)
       const output = prepared.getChannelData(channel)
       for (let i = 0; i < length; i++) {
-        output[i] = input[trim + i] ?? 0
-        peak = Math.max(peak, Math.abs(output[i]))
+        const value = input[trim + i] ?? 0
+        output[i] = value
+        const magnitude = Math.abs(value)
+        if (magnitude > peak) peak = magnitude
       }
     }
     const scale = peak > 0 ? 0.9 / peak : 1
@@ -520,12 +594,18 @@ export class StudioEngine implements StudioEngineApi {
     panner.connect(roomSend).connect(this.drumRoomInput)
     nodes.push(reverbSend, roomSend)
 
-    const active: ActiveDrum = { source, output, nodes, stopped: false }
-    source.onended = () => {
-      for (const node of nodes) node.disconnect()
-      if (this.openHat === active) this.openHat = null
-      if (this.active808 === active) this.active808 = null
+    const active: ActiveDrum = {
+      id,
+      time,
+      velocity: clamp(velocity, 0, 1),
+      source,
+      output,
+      nodes,
+      stopped: false,
+      cleaned: false
     }
+    this.activeDrums.add(active)
+    source.onended = () => this.disposeDrum(active)
     source.start(time)
     if (isSample && voice.decay < 1) {
       const playedLength = buffer.duration / playbackRate
@@ -537,6 +617,62 @@ export class StudioEngine implements StudioEngineApi {
     }
     if (id === 'openhat') this.openHat = active
     if (id === 'bass808') this.active808 = active
+  }
+
+  /**
+   * Take down every hit of one voice that is sounding or already scheduled.
+   * A hit whose start time has not arrived is dropped and re-triggered at the
+   * same moment with the new sound, so a setting change lands on the very next
+   * hit instead of waiting for the scheduler to catch up. One that is already
+   * ringing fades out over DRUM_RELEASE_FADE instead of stacking its old tail
+   * under the new sound.
+   */
+  private releaseDrums(id: DrumVoiceId): void {
+    const ctx = this.ctx
+    if (!ctx) return
+    const now = ctx.currentTime
+    const upcoming: ActiveDrum[] = []
+    for (const hit of this.activeDrums) {
+      if (hit.id !== id || hit.stopped) continue
+      hit.stopped = true
+      if (hit.time > now + 0.002) {
+        // Not audible yet: its old buffer never sounds. Its replacement is
+        // scheduled at the same moment with the new one, so the grid is intact.
+        try {
+          hit.source.stop(hit.time)
+        } catch {
+          // Already ended.
+        }
+        upcoming.push(hit)
+        this.disposeDrum(hit)
+        continue
+      }
+      if (hit.cleaned) continue
+      holdAt(hit.output.gain, now)
+      hit.output.gain.linearRampToValueAtTime(0, now + DRUM_RELEASE_FADE)
+      try {
+        hit.source.stop(now + DRUM_RELEASE_FADE + 0.005)
+      } catch {
+        // Already ended.
+      }
+    }
+    if (this.openHat?.stopped) this.openHat = null
+    if (this.active808?.stopped) this.active808 = null
+    if (!upcoming.length) return
+    // Cascaded hits (a trap roll) keep their order, and the last one wins the
+    // 808 / open-hat choke exactly as it would have when first scheduled.
+    upcoming.sort((a, b) => a.time - b.time)
+    for (const hit of upcoming) this.triggerDrum(id, hit.velocity, hit.time)
+  }
+
+  /** Disconnect a hit's audio graph exactly once and forget it. */
+  private disposeDrum(hit: ActiveDrum): void {
+    if (hit.cleaned) return
+    hit.cleaned = true
+    this.activeDrums.delete(hit)
+    for (const node of hit.nodes) node.disconnect()
+    if (this.openHat === hit) this.openHat = null
+    if (this.active808 === hit) this.active808 = null
   }
 
   private chokeOpenHat(when: number): void {
