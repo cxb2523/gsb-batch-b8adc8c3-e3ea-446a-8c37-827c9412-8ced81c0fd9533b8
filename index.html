@@ -7,6 +7,9 @@
 <meta name="description" content="Ten hostiles hold a container yard. You have three minutes. The entire game — world, weapons, AI and audio — is one 290 KB HTML file with no build step and no asset files.">
 <meta name="author" content="Prasenjit">
 <meta name="theme-color" content="#0a0c0e">
+<!-- Inline favicon: no /favicon.ico request (and no extra asset file) on any
+     static host, so the console stays clean across automated runs. -->
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230a0c0e'/%3E%3Ccircle cx='16' cy='16' r='7.5' fill='none' stroke='%23ffb340' stroke-width='2'/%3E%3Cpath d='M16 2.5v7M16 22.5v7M2.5 16h7M22.5 16h7' stroke='%23ffb340' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
 <link rel="canonical" href="https://starknightt.github.io/operation-ironhold/">
 
 <meta property="og:type" content="website">
@@ -6279,6 +6282,146 @@ function updateViewmodel(dt, mdx, mdy){
 /* =========================================================================
    19. GAME FLOW
    ========================================================================= */
+
+/* -------------------------------------------------------------------------
+   Canonical round settlement.
+
+   The debrief panel, the Wavedash adapter (tools/wavedash-hooks.js) and any
+   browser automation all read the SAME frozen RoundResult for a round, so the
+   numbers on screen and the values submitted to the platform cannot diverge.
+
+   Settlement is exactly-once per round: beginRound() opens a fresh token when a
+   round starts (start / redeploy), and finish() builds the snapshot and shows
+   the report only for the first endGame() of that token. Re-entrant or
+   repeated endGame() calls — the kill path, the clock path and the death path
+   can all fire in one frame, and automation re-invokes endGame() to probe
+   idempotency — return the cached result without settling again.
+
+   The result is also published as window.__ironholdLastRound and as a
+   'ironhold:round-settled' window event for external adapters. Nothing in here
+   talks to a platform directly: with no platform present the panel and the
+   game end exactly as before.
+   ------------------------------------------------------------------------- */
+const Settlement = (() => {
+  let seq = 0;                 // monotonic round number for this page lifetime
+  let round = null;            // { id, settled } for the active/current round
+  let last = null;             // frozen RoundResult of the latest settlement
+  const sinks = new Set();     // optional in-page settlement listeners
+
+  function beginRound(){
+    seq += 1;
+    round = { id: 'ironhold-r' + seq, seq, settled:false };
+    last = null;
+    return round;
+  }
+
+  function buildResult(win){
+    const shots = G.shots | 0;
+    const hits  = G.hits  | 0;
+    /* The panel rounds to whole percent; the platform predicates must be
+       derived from this same displayed value (28/47 = 59.6% raw yet shows
+       60%, and a raw >=0.6 test would otherwise withhold the achievement the
+       panel says the player earned). */
+    const accuracy = shots > 0 ? Math.round(hits / shots * 100) : 0;
+    const elapsedMs = Math.max(0, Math.round(G.elapsed * 1000));
+    const timeSeconds = Math.floor(elapsedMs / 1000);
+    return Object.freeze({
+      roundId: round ? round.id : 'ironhold-r0',
+      seq: round ? round.seq : seq,
+      win: !!win,
+      outcome: win ? 'cleared' : (player.dead ? 'killed' : 'time'),
+      kills: G.kills | 0,
+      totalEnemies: 10,
+      headshots: G.headshots | 0,
+      shots, hits,
+      accuracy,                                   // integer percent, as displayed
+      accuracyRatio: shots > 0 ? hits / shots : 0,
+      elapsedMs,                                  // leaderboard score (whole ms)
+      timeSeconds,                                // floor seconds, as displayed
+      timeText: Math.floor(timeSeconds / 60) + ':' + String(timeSeconds % 60).padStart(2, '0')
+    });
+  }
+
+  function publish(result){
+    for (const fn of sinks){
+      try { fn(result); } catch (e) { /* a listener must never break the debrief */ }
+    }
+    try {
+      window.__ironholdLastRound = result;
+      window.dispatchEvent(new CustomEvent('ironhold:round-settled', { detail: result }));
+    } catch (e) { /* CustomEvent / window unavailable — panel still works */ }
+  }
+
+  function finish(win){
+    /* Duplicate or re-entrant endGame for the round already settled. */
+    if (round && round.settled) return last;
+    /* Automation may drive endGame() directly without a startGame(); treat
+       that as a round of its own rather than crashing on the missing token. */
+    if (!round) beginRound();
+
+    const result = buildResult(win);
+    round.settled = true;
+    last = result;
+
+    G.over = true; G.running = false; G.started = false;
+    if (document.pointerLockElement){ try { document.exitPointerLock(); } catch (e) {} }
+    player.ads = false; player.adsK = 0; player.adsEase = 0;
+    UI._scopeK = -1; UI.scope.style.opacity = 0; compMat.uniforms.scope.value = 0;
+    UI.cross.classList.remove('hidden'); vmRoot.visible = true;
+    UI.hud.classList.remove('on');
+    UI.pause.classList.remove('on');
+    /* enemies stop ticking here, so their nameplates have to be cleared by hand
+       or they float over the debrief */
+    for (const e of enemies) e.tag.sprite.visible = false;
+
+    /* Paint the report from the snapshot — these exact fields are what the
+       platform adapter submits below/around this call. */
+    const es = UI.endScreen;
+    es.classList.remove('hide', 'win', 'lose');
+    es.classList.add(win ? 'win' : 'lose');
+    $('endTitle').textContent = win ? 'SECTOR CLEARED' : (player.dead ? 'KILLED IN ACTION' : 'TIME EXPIRED');
+    $('endTag').textContent = win ? 'MISSION REPORT // SUCCESS' : 'MISSION REPORT // FAILURE';
+    $('sKills').innerHTML = result.kills + '<span>/10</span>';
+    $('sHeads').textContent = result.headshots;
+    $('sAcc').innerHTML = result.accuracy + '<span>%</span>';
+    $('sTime').textContent = result.timeText;
+    SFX.alarm(win);
+
+    publish(result);
+    return result;
+  }
+
+  return {
+    beginRound,
+    finish,
+    get last(){ return last; },
+    get roundId(){ return round ? round.id : null; },
+    onSettle(fn){ sinks.add(fn); return () => sinks.delete(fn); }
+  };
+})();
+window.IronholdSettlement = Settlement;
+
+/* Enemy soldiers own their geometries (every Box/Sphere/Cylinder is built per
+   soldier, and collapseRig merges them into fresh geometries) but share the
+   E_MAT / INVIS materials, so teardown disposes geometries and the per-enemy
+   name-tag texture/material only. Skipping geometry.dispose() leaks the WebGL
+   buffers (and their CPU arrays) on every redeploy, which after ten rounds is
+   exactly the heap/GPU growth the stability check watches for. */
+function disposeEnemyResources(e){
+  const seen = new Set();
+  const disposeMeshGeo = o => {
+    if (o && o.isMesh && o.geometry && !seen.has(o.geometry)){
+      seen.add(o.geometry);
+      try { o.geometry.dispose(); } catch (err) {}
+    }
+  };
+  e.obj.traverse(disposeMeshGeo);
+  /* A dropped weapon was reparented to the scene on the death animation. */
+  if (e.gunDropped && e.p && e.p.gun) e.p.gun.traverse(disposeMeshGeo);
+  try { e.tag.tex.dispose(); } catch (err) {}
+  try { if (e.tag.sprite && e.tag.sprite.material) e.tag.sprite.material.dispose(); } catch (err) {}
+}
+
 function resetWorldState(){
   for (const w of WEAPONS){ w.mag=w.magSize; w.res=w.reserve; w.spread=w.spreadBase; w.semi=false;
                             w.vm.group.visible=false; }
@@ -6303,7 +6446,7 @@ function resetWorldState(){
   for (const e of enemies){
     scene.remove(e.obj);
     if (e.gunDropped) scene.remove(e.p.gun);   // reparented on death
-    e.tag.tex.dispose();
+    disposeEnemyResources(e);
   }
   enemies.length = 0;
   spawnEnemies();
@@ -6320,6 +6463,9 @@ function resetWorldState(){
   G.time=180; G.kills=0; G.headshots=0; G.shots=0; G.hits=0; G.elapsed=0;
   G.over=false; G.dmgFlash=0; G.lowPulse=0; G.hbTimer=0; G.killFlash=0;
   G.grace=GRACE_TIME;
+  /* A fresh round token: the previous round's settlement can never be submitted
+     again under the new id, and the next endGame() settles exactly once. */
+  Settlement.beginRound();
   _sweepAt=0; _noiseCd=0;
   UI.killCount.textContent='0';
   updateVitalsUI(); updateAmmoUI();
@@ -6334,32 +6480,17 @@ function startGame(){
 }
 function restart(){
   UI.endScreen.classList.add('hide');
+  /* The Redeploy button keeps DOM focus after a click; without blurring it, a
+     later Enter/Space activation could restart the new round out from under the
+     player (and automation loops) and strand a live round. */
+  if (document.activeElement === $('restartBtn')) $('restartBtn').blur();
   startGame();
 }
+/* Global settlement entry point. The Wavedash build wraps this exact function
+   (tools/wavedash-hooks.js); internal call sites resolve to window.endGame, so
+   the wrapper sees every round end. Returns the canonical frozen result. */
 function endGame(win){
-  if (G.over) return;
-  G.over=true; G.running=false; G.started=false;
-  if (document.pointerLockElement) document.exitPointerLock();
-  player.ads=false; player.adsK=0; player.adsEase=0;
-  UI._scopeK=-1; UI.scope.style.opacity=0; compMat.uniforms.scope.value=0;
-  UI.cross.classList.remove('hidden'); vmRoot.visible=true;
-  UI.hud.classList.remove('on');
-  UI.pause.classList.remove('on');
-  /* enemies stop ticking here, so their nameplates have to be cleared by hand
-     or they float over the debrief */
-  for (const e of enemies) e.tag.sprite.visible = false;
-  const es = UI.endScreen;
-  es.classList.remove('hide','win','lose');
-  es.classList.add(win?'win':'lose');
-  $('endTitle').textContent = win ? 'SECTOR CLEARED' : (player.dead?'KILLED IN ACTION':'TIME EXPIRED');
-  $('endTag').textContent = win ? 'MISSION REPORT // SUCCESS' : 'MISSION REPORT // FAILURE';
-  $('sKills').innerHTML = G.kills + '<span>/10</span>';
-  $('sHeads').textContent = G.headshots;
-  const acc = G.shots>0 ? Math.round(G.hits/G.shots*100) : 0;
-  $('sAcc').innerHTML = acc + '<span>%</span>';
-  const secs = Math.floor(G.elapsed);
-  $('sTime').textContent = Math.floor(secs/60)+':'+String(secs%60).padStart(2,'0');
-  SFX.alarm(win);
+  return Settlement.finish(win);
 }
 
 /* =========================================================================
