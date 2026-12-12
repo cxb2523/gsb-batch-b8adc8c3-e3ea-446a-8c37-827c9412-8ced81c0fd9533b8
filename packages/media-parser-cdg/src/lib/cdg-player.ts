@@ -37,6 +37,15 @@ export class CDGPlayer {
   afterRender: ((context: CdgRenderContext) => void) | undefined;
 
   /**
+   * Monotonic token for instruction-stream loads. A chunked `loadAsync` may
+   * still be parsing (and yielding to the event loop) when a newer track
+   * claims the core; its final commit must never overwrite the newer stream.
+   * Every load claims a fresh token and only the latest load is allowed to
+   * publish its parsed instructions and reset the raster state.
+   */
+  private loadToken = 0;
+
+  /**
    * Creates a low-level CD+G player with optional injected render context.
    */
   constructor({
@@ -93,8 +102,17 @@ export class CDGPlayer {
    * Synchronously parses and loads full CD+G data into executable instructions.
    */
   load({ data }: { data: ByteLike }): CDGPlayer {
+    // Claim the newest load token so any still-chunking async parse commits
+    // nothing once this synchronous load takes over the core.
+    const token = ++this.loadToken;
     const parser = new CDGParser();
-    this.instructions = parser.parseInstructions({ bytes: data });
+    const parsedInstructions = parser.parseInstructions({ bytes: data });
+
+    if (token !== this.loadToken) {
+      return this;
+    }
+
+    this.instructions = parsedInstructions;
     this.reset();
     return this;
   }
@@ -109,6 +127,7 @@ export class CDGPlayer {
     data: ByteLike;
     chunkPackets?: number;
   }): Promise<CDGPlayer> {
+    const token = ++this.loadToken;
     const parser = new CDGParser();
     const parsedInstructions: CdgInstructionLike[] = [];
     const packetsPerChunk = resolvePacketsPerChunk({ chunkPackets });
@@ -121,7 +140,17 @@ export class CDGPlayer {
       if (packetsSinceYield >= packetsPerChunk) {
         packetsSinceYield = 0;
         await yieldToEventLoop();
+
+        // A newer load claimed the core while we were yielding; discard this
+        // parse instead of committing stale instructions/resetting the raster.
+        if (token !== this.loadToken) {
+          return this;
+        }
       }
+    }
+
+    if (token !== this.loadToken) {
+      return this;
     }
 
     this.instructions = parsedInstructions;
@@ -215,6 +244,41 @@ export class CDGPlayer {
   sync({ ms }: { ms: number }): CDGPlayer {
     this.lastSyncPos = ms;
     this.lastTimestamp = now();
+    return this;
+  }
+
+  /**
+   * Seeks the CDG raster to an absolute timeline position and renders the frame
+   * at that point immediately.
+   *
+   * CD+G instructions are stateful (palette + indexed pixels), so a seek that
+   * moves backwards — or a seek while the frame loop is paused — cannot be
+   * satisfied by merely re-anchoring the clock. We rebuild raster state from
+   * packet zero, replay every instruction up to the target packet, and paint
+   * the result. The scheduled frame loop (if any) then continues from the
+   * re-anchored clock and rebuilt program counter.
+   */
+  seekToTime({ ms }: { ms: number }): CDGPlayer {
+    const clampedMs = Number.isFinite(ms) ? Math.max(0, ms) : 0;
+    const targetPacket = Math.floor(
+      SECTORS_PER_SECOND * PACKETS_PER_SECTOR * (clampedMs / 1000),
+    );
+    const replayLimit = Math.min(targetPacket, this.instructions.length);
+
+    // Rebuild palette/raster memory from the initial CDG state.
+    this.pc = 0;
+    this.pos = clampedMs;
+    this.context.reset();
+
+    while (this.pc >= 0 && this.pc < replayLimit) {
+      this.step();
+    }
+
+    // Re-anchor the running clock so the next animation frame advances from the
+    // seek target instead of the old playback position.
+    this.lastSyncPos = clampedMs;
+    this.lastTimestamp = now();
+    this.render();
     return this;
   }
 }

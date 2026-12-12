@@ -7,6 +7,11 @@ export type PlayerRenderMode = 'auto' | 'main-thread' | 'worker';
 export interface CdgRenderer {
   readonly mode: 'main-thread' | 'worker';
   render(args: { renderContext: CdgRenderContext }): void;
+  /**
+   * Clears the display surface immediately. Called at the start of a track
+   * switch so the previous track's last frame can never linger on the canvas.
+   */
+  clear(): void;
   dispose(): void;
 }
 
@@ -23,6 +28,10 @@ type WorkerFrameMessage = {
   height: number;
   pixels: ArrayBuffer;
   clear: boolean;
+};
+
+type WorkerClearMessage = {
+  type: 'clear';
 };
 
 type WorkerDisposeMessage = {
@@ -80,6 +89,10 @@ class MainThreadRenderer implements CdgRenderer {
     });
   }
 
+  clear(): void {
+    this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+  }
+
   dispose(): void {
     // Main-thread renderer has no external resources.
   }
@@ -111,7 +124,16 @@ class WorkerRenderer implements CdgRenderer {
       type: 'module',
     });
 
-    const offscreenCanvas = transferableCanvas.transferControlToOffscreen();
+    let offscreenCanvas: OffscreenCanvas;
+    try {
+      offscreenCanvas = transferableCanvas.transferControlToOffscreen();
+    } catch (errorValue) {
+      // The worker is already spawned; never leave it alive if the canvas
+      // cannot be transferred (e.g. a 2D context was already acquired).
+      this.worker.terminate();
+      throw errorValue;
+    }
+
     const initMessage: WorkerInitMessage = {
       type: 'init',
       canvas: offscreenCanvas,
@@ -133,6 +155,11 @@ class WorkerRenderer implements CdgRenderer {
     };
 
     this.worker.postMessage(frameMessage, [pixelCopy.buffer]);
+  }
+
+  clear(): void {
+    const clearMessage: WorkerClearMessage = { type: 'clear' };
+    this.worker.postMessage(clearMessage);
   }
 
   dispose(): void {

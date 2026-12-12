@@ -207,6 +207,12 @@ export class AppElement extends HTMLElement {
   private hasGraphicsTrack = true;
   private hasVideoTrack = false;
   private lifecycleAbortController: AbortController | null = null;
+  /**
+   * Monotonic token for track-selection requests. Rapidly changing files makes
+   * several player.load() promises overlap; only the newest selection is allowed
+   * to update metadata, stage visibility, layout classes and status text.
+   */
+  private loadRequestSeq = 0;
   private readonly showPerfDiagnostics = isLocalDevelopmentRuntime();
   private renderSamples: RenderSample[] = [];
 
@@ -214,6 +220,9 @@ export class AppElement extends HTMLElement {
    * Custom element lifecycle teardown: dispose listeners, controls, and player resources.
    */
   disconnectedCallback(): void {
+    // Invalidate any in-flight track-load UI callbacks so a load resolving after
+    // teardown cannot mutate detached DOM or resurrect stale state.
+    this.loadRequestSeq += 1;
     this.detachLifecycleStopGuards();
     this.stopPlaybackForNavigation();
 
@@ -511,18 +520,26 @@ export class AppElement extends HTMLElement {
           return;
         }
 
+        // Claim a new UI request generation. Any earlier in-flight load's
+        // then/catch callbacks become stale and must not touch the DOM.
+        const requestSeq = ++this.loadRequestSeq;
+
         this.player.stop();
         this.hasPlaybackStarted = false;
         this.hasGraphicsTrack = true;
         this.hasVideoTrack = false;
         this.setCodecDiagnostic(null);
         this.setTitleMetadata(null);
-        this.syncStageGraphicsVisibility();
+        // Hide both picture surfaces immediately while the new track loads:
+        // the loading/title screen covers the stage instead of leaving the
+        // previous lyric canvas or video frame painted.
+        this.hideStageMediaSurfaces();
         this.syncTitleImage('loading');
         this.syncLayout('loading');
         this.setStatusMessage('Loading track...');
         logger.debug({
           message: 'calling player.load',
+          requestSeq,
           fileName: selectedFile.name,
         });
 
@@ -541,9 +558,21 @@ export class AppElement extends HTMLElement {
             input: { kind: 'file', file: selectedFile },
           })
           .then((loadedTrack) => {
+            // A newer file selection (or element teardown) owns the UI now.
+            if (requestSeq !== this.loadRequestSeq) {
+              logger.debug({
+                message: 'player.load resolved but UI request is stale',
+                requestSeq,
+                latestSeq: this.loadRequestSeq,
+                fileName: selectedFile.name,
+              });
+              return;
+            }
+
             // Player returns parsed metadata (title/artist) when available.
             logger.debug({
               message: 'player.load resolved',
+              requestSeq,
               fileName: selectedFile.name,
             });
             logger.debug({
@@ -570,9 +599,24 @@ export class AppElement extends HTMLElement {
 
             this.hasPlaybackStarted = false;
             this.syncTitleImage('ready');
+            this.syncLayout('ready');
             this.setStatusMessage('Track loaded.');
           })
           .catch((errorValue: unknown) => {
+            // Stale rejections from superseded loads must never overwrite the
+            // newest selection's status/layout (including the player's
+            // PlayerLoadSupersededError from rapid switching).
+            if (requestSeq !== this.loadRequestSeq) {
+              logger.debug({
+                message: 'player.load rejected but UI request is stale',
+                requestSeq,
+                latestSeq: this.loadRequestSeq,
+                fileName: selectedFile.name,
+                error: errorValue,
+              });
+              return;
+            }
+
             // Show a user-facing status, but keep detailed error info in debug logs.
             const message =
               errorValue instanceof Error
@@ -597,6 +641,7 @@ export class AppElement extends HTMLElement {
 
             logger.debug({
               message: 'player.load rejected',
+              requestSeq,
               file: selectedFile.name,
               error: errorValue,
               errorMessage: message,
@@ -762,6 +807,19 @@ export class AppElement extends HTMLElement {
     }
 
     this.appShell.classList.remove('has-track');
+  }
+
+  /**
+   * Hides both picture surfaces while a track switch is in flight so no frame
+   * from the previous track (lyrics canvas or video) can remain on the stage.
+   */
+  private hideStageMediaSurfaces(): void {
+    if (!this.canvasElement || !this.videoElement) {
+      return;
+    }
+
+    this.canvasElement.style.display = 'none';
+    this.videoElement.style.display = 'none';
   }
 
   /**

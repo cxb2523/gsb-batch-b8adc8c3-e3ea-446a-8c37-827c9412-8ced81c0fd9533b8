@@ -19,12 +19,10 @@ export interface CdgAudioEngine {
   dispose(): void;
 }
 
-type SoundTouchNodeConstructor = new (
-  args: {
-    context: BaseAudioContext;
-    outputChannelCount?: 1 | 2;
-  },
-) => SoundTouchNodeLike;
+type SoundTouchNodeConstructor = new (args: {
+  context: BaseAudioContext;
+  outputChannelCount?: 1 | 2;
+}) => SoundTouchNodeLike;
 
 type SoundTouchNodeModule = {
   SoundTouchNode: SoundTouchNodeConstructor & {
@@ -122,6 +120,15 @@ class WorkletAudioEngine implements CdgAudioEngine {
   private workletNode: SoundTouchNodeLike | null = null;
   private initPromise: Promise<void> | null = null;
 
+  // Player-level preferences can be pushed before the async worklet graph
+  // exists (the graph is built on first play, and a fresh engine is created
+  // when switching between the audio and video elements). Cache the latest
+  // values and re-apply them once the nodes are ready so volume/tempo/key
+  // follow the track switch instead of snapping back to element defaults.
+  private preferredVolume = 1;
+  private preferredTempo = 1;
+  private preferredPitchSemitones = 0;
+
   constructor({
     media,
     debug = false,
@@ -169,6 +176,7 @@ class WorkletAudioEngine implements CdgAudioEngine {
   }
 
   setVolume({ value }: { value: number }): void {
+    this.preferredVolume = value;
     this.media.volume = value;
     if (this.gainNode) {
       this.gainNode.gain.value = value;
@@ -176,6 +184,7 @@ class WorkletAudioEngine implements CdgAudioEngine {
   }
 
   setTempo({ value }: { value: number }): void {
+    this.preferredTempo = value;
     this.media.playbackRate = value;
 
     if (this.workletNode) {
@@ -191,6 +200,7 @@ class WorkletAudioEngine implements CdgAudioEngine {
   }
 
   setPitchSemitones({ value }: { value: number }): void {
+    this.preferredPitchSemitones = value;
     if (this.workletNode) {
       this.workletNode.pitchSemitones.setValueAtTime(
         value,
@@ -270,9 +280,13 @@ class WorkletAudioEngine implements CdgAudioEngine {
         message: 'worklet:initialize-graph:soundtouch-registered',
       });
 
+      // Route the element through WebAudio only after all async worklet setup
+      // succeeded. Once createMediaElementSource runs the element's output is
+      // permanently routed into this graph; creating it early and then failing
+      // would leave the media silent after the fallback to native playback.
       const sourceNode = context.createMediaElementSource(this.media);
       const gainNode = context.createGain();
-      gainNode.gain.value = this.media.volume;
+      gainNode.gain.value = this.preferredVolume;
       const workletNode = new SoundTouchNode({ context });
 
       sourceNode.connect(workletNode);
@@ -295,12 +309,18 @@ class WorkletAudioEngine implements CdgAudioEngine {
         mediaElement.webkitPreservesPitch = false;
       }
 
+      // Apply the latest player preferences captured before graph construction.
+      this.media.volume = this.preferredVolume;
+      this.media.playbackRate = this.preferredTempo;
       workletNode.playbackRate.setValueAtTime(
-        this.media.playbackRate,
+        this.preferredTempo,
         context.currentTime,
       );
       workletNode.pitch.setValueAtTime(1, context.currentTime);
-      workletNode.pitchSemitones.setValueAtTime(0, context.currentTime);
+      workletNode.pitchSemitones.setValueAtTime(
+        this.preferredPitchSemitones,
+        context.currentTime,
+      );
 
       this.context = context;
       this.sourceNode = sourceNode;
@@ -312,8 +332,11 @@ class WorkletAudioEngine implements CdgAudioEngine {
         message: 'worklet:initialize-graph:fallback-native',
         errorValue: err,
       });
-      this.fallback.setVolume({ value: this.media.volume });
-      this.fallback.setPlaybackRate({ value: this.media.playbackRate });
+      this.fallback.setVolume({ value: this.preferredVolume });
+      this.fallback.setTempo({ value: this.preferredTempo });
+      this.fallback.setPitchSemitones({
+        value: this.preferredPitchSemitones,
+      });
       void context.close();
     }
   }
