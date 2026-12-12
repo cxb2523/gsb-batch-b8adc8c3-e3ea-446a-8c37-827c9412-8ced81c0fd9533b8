@@ -6,6 +6,17 @@
  * share exactly the same rules; the only asymmetry is that a human has to
  * press a key to use an item.
  *
+ * Lifecycle guarantees
+ *   - Every transient object (peel, rocket, fx ring) comes from a fixed pool
+ *     and is returned to it on expiry. Nothing is allocated per shot and the
+ *     number of live objects is bounded no matter how long a race runs.
+ *   - reset() restores the field to its just-constructed state: boxes back,
+ *     every pooled object hidden and reclaimed. The director calls it on race
+ *     start AND on quit-to-menu, so no state ever leaks across sessions.
+ *   - A pickup marks the car for the rest of the frame: neither the AI nor a
+ *     queued player request can consume an item on the same update it was
+ *     acquired. useItem() itself is idempotent within a frame as well.
+ *
  * No DOM is touched here, so the whole field runs unchanged under the
  * headless verifier.
  */
@@ -23,6 +34,10 @@ const BOXES_PER_ROW = 8;
 const RESPAWN = 8; // seconds
 const PEEL_LIFE = 50;
 const ROCKET_LIFE = 6.5;
+/** Pool caps: the live count can never exceed these, independent of race time. */
+const PEEL_POOL = 24;
+const ROCKET_POOL = 16;
+const FX_POOL = 10;
 
 interface Box {
   grp: THREE.Group;
@@ -40,9 +55,10 @@ interface Peel {
   mesh: THREE.Object3D;
   x: number;
   z: number;
-  owner: CarSim;
+  owner: CarSim | null;
   arm: number;
   life: number;
+  inUse: boolean;
 }
 
 interface Rocket {
@@ -52,11 +68,12 @@ interface Rocket {
   z: number;
   vx: number;
   vz: number;
-  owner: CarSim;
+  owner: CarSim | null;
   life: number;
   age: number;
   target: CarSim | null;
   lastD?: number;
+  inUse: boolean;
 }
 
 interface Fx {
@@ -69,17 +86,23 @@ interface Fx {
 export class ItemField {
   readonly group = new THREE.Group();
   private readonly boxes: Box[] = [];
-  private readonly peels: Peel[] = [];
-  private readonly rockets: Rocket[] = [];
+  private readonly peelPool: Peel[] = [];
+  private readonly rocketPool: Rocket[] = [];
   private readonly fx: Fx[] = [];
   private readonly env: SimEnv;
   private allowAiUse: (car: CarSim) => boolean;
+  /**
+   * Cars that picked an item during the update currently running. They are
+   * blocked from firing until the next update, so a pickup is never consumed
+   * in the same frame it was collected. Cleared once per update.
+   */
+  private readonly pickedThisFrame = new Set<CarSim>();
 
   constructor(env: SimEnv) {
     this.env = env;
     this.allowAiUse = (car) => !car.isPlayer;
     this.buildBoxes();
-    this.buildFxPool();
+    this.buildPools();
     env.scene.add(this.group);
   }
 
@@ -133,9 +156,29 @@ export class ItemField {
     }
   }
 
-  private buildFxPool(): void {
+  /**
+   * Pre-build every transient mesh once and keep it off-scene until needed.
+   * Reset and normal expiry only toggle visibility/reparent, so repeated
+   * races allocate nothing on the GPU and cannot accumulate objects.
+   */
+  private buildPools(): void {
+    for (let i = 0; i < PEEL_POOL; i++) {
+      const mesh = makePeelMesh();
+      mesh.visible = false;
+      this.env.scene.add(mesh);
+      this.peelPool.push({ mesh, x: 0, z: 0, owner: null, arm: 0, life: 0, inUse: false });
+    }
+    for (let i = 0; i < ROCKET_POOL; i++) {
+      const mesh = makeRocketMesh();
+      mesh.visible = false;
+      this.env.scene.add(mesh);
+      this.rocketPool.push({
+        mesh, x: 0, y: 0, z: 0, vx: 0, vz: 0, owner: null,
+        life: 0, age: 0, target: null, inUse: false,
+      });
+    }
     const ringGeo = new THREE.RingGeometry(0.55, 0.75, 24);
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < FX_POOL; i++) {
       const mat = new THREE.MeshBasicMaterial({
         color: new THREE.Color(0xffd9a0).multiplyScalar(2.0),
         transparent: true,
@@ -153,6 +196,28 @@ export class ItemField {
     }
   }
 
+  private acquirePeel(): Peel | null {
+    return this.peelPool.find((p) => !p.inUse) ?? null;
+  }
+
+  private acquireRocket(): Rocket | null {
+    return this.rocketPool.find((r) => !r.inUse) ?? null;
+  }
+
+  private releasePeel(p: Peel): void {
+    p.inUse = false;
+    p.life = 0;
+    p.mesh.visible = false;
+  }
+
+  private releaseRocket(r: Rocket): void {
+    r.inUse = false;
+    r.life = 0;
+    r.target = null;
+    r.owner = null;
+    r.mesh.visible = false;
+  }
+
   private spawnFx(x: number, y: number, z: number, color: number, big: boolean): void {
     const slot = this.fx.find((f) => f.life <= 0);
     if (!slot) return;
@@ -163,6 +228,29 @@ export class ItemField {
     slot.maxScale = big ? 16 : 7;
   }
 
+  /** Live hazard/projectile counts. Diagnostics and the verifier use this. */
+  get livePeelCount(): number {
+    let n = 0;
+    for (const p of this.peelPool) if (p.inUse) n++;
+    return n;
+  }
+
+  get liveRocketCount(): number {
+    let n = 0;
+    for (const r of this.rocketPool) if (r.inUse) n++;
+    return n;
+  }
+
+  /** Pool sizes never grow; exposed so the soak test can assert the bound. */
+  get poolCapacity(): { peels: number; rockets: number; fx: number } {
+    return { peels: PEEL_POOL, rockets: ROCKET_POOL, fx: FX_POOL };
+  }
+
+  /**
+   * Full field reset. Used both when a race starts and when the player quits
+   * to the menu, so the attract camera never shows the previous session's
+   * rockets, peels or half-finished explosion rings.
+   */
   reset(): void {
     for (const b of this.boxes) {
       b.active = true;
@@ -170,10 +258,13 @@ export class ItemField {
       b.grp.visible = true;
       b.grp.scale.setScalar(1);
     }
-    for (const p of this.peels) this.env.scene.remove(p.mesh);
-    this.peels.length = 0;
-    for (const r of this.rockets) this.env.scene.remove(r.mesh);
-    this.rockets.length = 0;
+    for (const p of this.peelPool) this.releasePeel(p);
+    for (const r of this.rocketPool) this.releaseRocket(r);
+    for (const f of this.fx) {
+      f.life = 0;
+      f.mesh.visible = false;
+    }
+    this.pickedThisFrame.clear();
   }
 
   /** Trailing cars get better rolls, which keeps the field bunched up. */
@@ -194,6 +285,9 @@ export class ItemField {
   giveRandomItem(car: CarSim, standingsPos: number): boolean {
     if (car.item) return false;
     car.item = this.rollItem(standingsPos);
+    // The item survives at least until the next update: neither the AI logic
+    // nor a queued use-request may fire it on the pickup frame itself.
+    this.pickedThisFrame.add(car);
     this.env.audio.itemPickup();
     return true;
   }
@@ -206,24 +300,32 @@ export class ItemField {
     const fwdZ = Math.cos(car.yaw);
 
     if (it === 'banana') {
+      const slot = this.acquirePeel();
+      if (!slot) return; // pool exhausted: the item is simply spent, no leak
       const x = car.pos.x - fwdX * 4.5;
       const z = car.pos.z - fwdZ * 4.5;
       const y = this.env.terrain.sampleHeight(x, z) + 0.2;
-      const mesh = makePeelMesh();
-      mesh.position.set(x, y, z);
-      this.env.scene.add(mesh);
-      this.peels.push({ mesh, x, z, owner: car, arm: 0.15, life: PEEL_LIFE });
+      slot.mesh.position.set(x, y, z);
+      slot.mesh.rotation.set(0, 0, 0);
+      slot.mesh.visible = true;
+      slot.x = x;
+      slot.z = z;
+      slot.owner = car;
+      slot.arm = 0.15;
+      slot.life = PEEL_LIFE;
+      slot.inUse = true;
       this.env.audio.splat();
       return;
     }
 
     if (it === 'rocket') {
+      const slot = this.acquireRocket();
+      if (!slot) return;
       const x = car.pos.x + fwdX * 3;
       const z = car.pos.z + fwdZ * 3;
-      const mesh = makeRocketMesh();
-      mesh.position.set(x, car.pos.y + 0.6, z);
-      mesh.rotation.y = car.yaw;
-      this.env.scene.add(mesh);
+      slot.mesh.position.set(x, car.pos.y + 0.6, z);
+      slot.mesh.rotation.y = car.yaw;
+      slot.mesh.visible = true;
       const sp = Math.max(95, car.speed + 55);
       // Lock onto the next car ahead ALONG THE TRACK rather than in a cone:
       // arcade-style, so firing while sliding still chases the one in front.
@@ -238,18 +340,17 @@ export class ItemField {
           victim = o;
         }
       }
-      this.rockets.push({
-        mesh,
-        x,
-        y: car.pos.y + 0.6,
-        z,
-        vx: fwdX * sp + car.vel.x * 0.3,
-        vz: fwdZ * sp + car.vel.z * 0.3,
-        owner: car,
-        life: ROCKET_LIFE,
-        age: 0,
-        target: victim,
-      });
+      slot.x = x;
+      slot.y = car.pos.y + 0.6;
+      slot.z = z;
+      slot.vx = fwdX * sp + car.vel.x * 0.3;
+      slot.vz = fwdZ * sp + car.vel.z * 0.3;
+      slot.owner = car;
+      slot.life = ROCKET_LIFE;
+      slot.age = 0;
+      slot.target = victim;
+      slot.lastD = undefined;
+      slot.inUse = true;
       this.env.audio.rocketLaunch();
       return;
     }
@@ -300,6 +401,7 @@ export class ItemField {
   }
 
   update(dt: number, cars: CarSim[], standingsOf: (car: CarSim) => number, pickupsEnabled: boolean): void {
+    this.pickedThisFrame.clear();
     this.updateBoxes(dt, cars, standingsOf, pickupsEnabled);
     this.updatePeels(dt, cars);
     this.updateRockets(dt, cars);
@@ -343,14 +445,14 @@ export class ItemField {
   }
 
   private updatePeels(dt: number, cars: CarSim[]): void {
-    for (let i = this.peels.length - 1; i >= 0; i--) {
-      const p = this.peels[i];
+    for (let i = this.peelPool.length - 1; i >= 0; i--) {
+      const p = this.peelPool[i];
+      if (!p.inUse) continue;
       p.life -= dt;
       p.arm -= dt;
       p.mesh.rotation.y += dt * 1.2;
       if (p.life <= 0) {
-        this.env.scene.remove(p.mesh);
-        this.peels.splice(i, 1);
+        this.releasePeel(p);
         continue;
       }
       if (p.arm > 0) continue;
@@ -369,8 +471,7 @@ export class ItemField {
         if (qx * qx + qz * qz < 3.2 && car.grounded) {
           this.hitCar(car, false);
           this.env.audio.splat();
-          this.env.scene.remove(p.mesh);
-          this.peels.splice(i, 1);
+          this.releasePeel(p);
           break;
         }
       }
@@ -378,8 +479,9 @@ export class ItemField {
   }
 
   private updateRockets(dt: number, cars: CarSim[]): void {
-    for (let i = this.rockets.length - 1; i >= 0; i--) {
-      const r = this.rockets[i];
+    for (let i = this.rocketPool.length - 1; i >= 0; i--) {
+      const r = this.rocketPool[i];
+      if (!r.inUse) continue;
       r.life -= dt;
       r.age += dt;
 
@@ -492,8 +594,7 @@ export class ItemField {
       }
       if (detonated) {
         this.spawnFx(r.x, r.y, r.z, 0xffd9a0, true);
-        this.env.scene.remove(r.mesh);
-        this.rockets.splice(i, 1);
+        this.releaseRocket(r);
       }
     }
   }
@@ -516,6 +617,9 @@ export class ItemField {
   private updateAiUsage(dt: number, cars: CarSim[]): void {
     for (const car of cars) {
       if (!car.ai || !car.item || !this.allowAiUse(car)) continue;
+      // Picked up during this same update: hold it for at least one frame so
+      // a pickup can never be instantly spent.
+      if (this.pickedThisFrame.has(car)) continue;
       car.aiUseCd = Math.max(0, car.aiUseCd - dt);
       if (car.aiUseCd > 0) continue;
       const fwdX = Math.sin(car.yaw);

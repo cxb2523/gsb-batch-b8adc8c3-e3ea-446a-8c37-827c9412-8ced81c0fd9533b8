@@ -96,6 +96,13 @@ export class CarSim {
   lapStart = 0;
   finished = false;
   finishTime = 0;
+  /**
+   * 0 while running; otherwise the 1-based order in which the car took the
+   * chequered flag. Assigned in a single place (raceLogic) inside one physics
+   * substep, so two cars whose finishTime lands on the same clock value still
+   * have a deterministic, reproducible classification.
+   */
+  finishSeq = 0;
   /** lap * length + s; the single number the standings sort on. */
   totalDist = 0;
   padCooldown = -1;

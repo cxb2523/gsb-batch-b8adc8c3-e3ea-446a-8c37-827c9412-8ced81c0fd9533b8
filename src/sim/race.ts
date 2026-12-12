@@ -87,11 +87,12 @@ export class RaceDirector {
   countdownT = 0;
   private prevCountdown = 0;
   private acc = 0;
-  private standingsT = 0;
   private wrongWayT = 0;
   private noticeT = 0;
   private finishDelay = 0;
   private usedItemPrev = false;
+  /** Monotonic counter behind CarSim.finishSeq, so ties never reorder. */
+  private finishCounter = 0;
   private events: RaceEvents = {};
 
   /**
@@ -194,7 +195,10 @@ export class RaceDirector {
     this.env.audio.ensure();
     this.env.audio.duck(false);
     this.spawnRaceGrid();
+    // Full item-field reset before the grid goes out: the previous session's
+    // boxes, rockets, peels and fx rings must not survive into this one.
     this.items.reset();
+    this.env.dust.reset();
     this.state = 'countdown';
     this.countdownT = 3.9;
     this.prevCountdown = 4;
@@ -205,17 +209,23 @@ export class RaceDirector {
     this.wrongWayT = 0;
     this.noticeT = 0;
     this.usedItemPrev = false;
+    this.wasBoosting = false;
+    this.finishCounter = 0;
     for (const c of this.cars) {
       c.lap = 0;
       c.lapTimes = [];
       c.cpIndex = 0;
       c.finished = false;
+      c.finishTime = 0;
+      c.finishSeq = 0;
       c.boost = 0.62;
       c.lapStart = 0;
       c.item = null;
       c.shieldT = 0;
       c.turboT = 0;
       c.stunT = 0;
+      c.stunSpin = 0;
+      c.aiUseCd = 0;
       c.wrongWayT = 0;
       c.offRoadT = 0;
       c.stuckTimer = 0;
@@ -244,7 +254,15 @@ export class RaceDirector {
   quitToMenu(): void {
     this.state = 'attract';
     this.env.audio.duck(true);
+    // Tear the whole race session down before the attract pack spawns. The
+    // item field and dust are shared session objects, so anything left live
+    // here would otherwise be visible in the menu and leak into the next race.
+    this.items.reset();
+    this.env.dust.reset();
+    this.usedItemPrev = false;
+    this.onItemRequested = null;
     this.spawnAttractPack();
+    this.recomputeOrder();
     this.events.onCountdown?.(null);
     this.events.onStateChange?.(this.state);
   }
@@ -253,6 +271,15 @@ export class RaceDirector {
     if (this.state !== 'race') return;
     this.player.resetToTrack(this.env);
     this.player.disabled = false;
+  }
+
+  /**
+   * Headless test hook: run exactly one race-frame regardless of the current
+   * state. Production code goes through update(); only the lifecycle verifier
+   * needs to drive the race step deterministically without the state machine.
+   */
+  debugRaceStep(dt: number): void {
+    this.raceStep(dt);
   }
 
   // ---- per-frame ---------------------------------------------------------
@@ -290,6 +317,9 @@ export class RaceDirector {
       steps++;
     }
     if (steps >= maxSteps) this.acc = 0; // spiral-of-death guard
+    // Keep the derived standings consistent with the cars even outside a
+    // race, so a state transition can never expose a stale order.
+    if (steps > 0) this.recomputeOrder();
   }
 
   private updateCountdown(dt: number): void {
@@ -334,12 +364,11 @@ export class RaceDirector {
     }
     if (steps >= MAX_SUBSTEPS) this.acc = 0;
 
-    this.standingsT -= dt;
-    if (this.standingsT <= 0) {
-      this.standingsT = 0.25;
-      this.recomputeOrder();
-    }
-    const pos = this.order.indexOf(this.player) + 1;
+    // The standings are derived from the same totalDist the physics just
+    // wrote, every frame - no 0.25 s refresh timer, so an overtake is reflected
+    // immediately on the HUD and in every downstream rule (item rolls,
+    // rockets, results).
+    if (steps > 0) this.recomputeOrder();
 
     // Wrong-way warning.
     const f = this.env.track.frameAt(this.player.s);
@@ -354,12 +383,17 @@ export class RaceDirector {
 
     // Item use is edge triggered, so holding the key fires exactly once.
     // The callback is INVOKED here: testing the reference itself would be
-    // permanently true and the item would never fire at all.
+    // permanently true and the item would never fire at all. The previous
+    // state is only latched when a shot actually leaves the slot, so a request
+    // pressed while empty cannot consume an item picked up later in the same
+    // frame, and a held key still cannot auto-fire the next item.
     const useNow = this.onItemRequested ? !!this.onItemRequested() : false;
     if (useNow && !this.usedItemPrev && this.player.item && !this.player.finished) {
       this.items.useItem(this.player, this.cars);
+      this.usedItemPrev = true;
+    } else if (!useNow) {
+      this.usedItemPrev = false;
     }
-    this.usedItemPrev = useNow;
 
     this.items.update(dt, this.cars, (car) => this.order.indexOf(car) + 1, true);
 
@@ -381,7 +415,6 @@ export class RaceDirector {
       this.finishDelay -= dt;
       if (this.finishDelay <= 0) this.showResults();
     }
-    void pos;
   }
 
   private wasBoosting = false;
@@ -535,6 +568,10 @@ export class RaceDirector {
           if (c.lap >= LAPS && !c.finished) {
             c.finished = true;
             c.finishTime = this.clock;
+            // Assigned inside one physics substep in strict flag-crossing
+            // order. Two cars sharing a clock value still classify by this,
+            // so the results board is stable and reproducible.
+            c.finishSeq = ++this.finishCounter;
             if (c === this.player) {
               this.finishDelay = 2.6;
               this.env.audio.finish();
@@ -579,12 +616,30 @@ export class RaceDirector {
     }
   }
 
+  /**
+   * Single source of truth for "who is ahead".
+   *
+   * Finished cars classify in the exact order they crossed the line
+   * (finishSeq, assigned within one substep); finishTime is only a
+   * tie-breaker for display. Running cars sort on signed arc progress, and
+   * every branch is strict - equal progress falls back to grid index - so the
+   * sort is a total order: the same inputs always produce the same standings,
+   * with no dependence on Array#sort implementation details.
+   */
   private recomputeOrder(): void {
     this.order = this.cars.slice().sort((a, b) => {
-      if (a.finished && b.finished) return a.finishTime - b.finishTime;
-      if (a.finished) return -1;
-      if (b.finished) return 1;
-      return b.totalDist - a.totalDist;
+      if (a.finished || b.finished) {
+        if (a.finished && b.finished) {
+          if (a.finishSeq !== b.finishSeq) return a.finishSeq - b.finishSeq;
+          if (a.finishTime !== b.finishTime) return a.finishTime - b.finishTime;
+        } else if (a.finished) {
+          return -1;
+        } else {
+          return 1;
+        }
+      }
+      if (a.totalDist !== b.totalDist) return b.totalDist - a.totalDist;
+      return this.cars.indexOf(a) - this.cars.indexOf(b);
     });
   }
 

@@ -74,6 +74,24 @@ export class Dust {
     (this.points.material as THREE.ShaderMaterial).uniforms.uPix.value = pr;
   }
 
+  /**
+   * Return the whole particle system to its empty state. The ring buffer
+   * itself is fixed-size and cannot leak, but the per-car emit accumulators
+   * are keyed by CarSim instances, so without this every restart would leave
+   * the previous grid's eight entries behind in the Map. Called by the
+   * director on race start and on quit-to-menu.
+   */
+  reset(): void {
+    this.life.fill(0);
+    this.size.fill(0);
+    this.emitAcc.clear();
+    this.head = 0;
+    const g = this.points.geometry;
+    g.attributes.position.needsUpdate = true;
+    g.attributes.aLife.needsUpdate = true;
+    g.attributes.aSize.needsUpdate = true;
+  }
+
   emit(x: number, y: number, z: number, vx: number, vy: number, vz: number, size: number, life: number): void {
     const i = this.head;
     this.head = (this.head + 1) % MAX;

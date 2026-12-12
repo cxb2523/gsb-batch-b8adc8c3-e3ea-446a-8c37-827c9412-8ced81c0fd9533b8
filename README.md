@@ -251,12 +251,13 @@ This project ships with three verification layers. All of them run the *real*
 shipped code, not a re-implementation.
 
 ```bash
-npm run typecheck      # tsc --noEmit, strict
-npm run verify         # circuit geometry
-npm run verify:race    # headless full-race simulation
-npm run verify:pages   # boots the build from a GitHub Pages style subpath
-npm run verify:mobile  # emulated phone: multi-touch, menus, touch targets
-npm run playtest       # real browser, real Chrome (after npm run build)
+npm run typecheck         # tsc --noEmit, strict
+npm run verify            # circuit geometry
+npm run verify:race       # headless full-race simulation
+npm run verify:lifecycle  # standings, finish order and item lifecycle
+npm run verify:pages      # boots the build from a GitHub Pages style subpath
+npm run verify:mobile     # emulated phone: multi-touch, menus, touch targets
+npm run playtest          # real browser, real Chrome (after npm run build)
 ```
 
 ### `npm run verify` — circuit geometry
@@ -274,6 +275,18 @@ power-up field, and asserts that a full three-lap race is completable: every
 car takes the flag, nobody goes off, lap times are plausible and consistent,
 the field finishes together, the ramp is actually jumped, attract mode is
 stable, and restarting reproduces the grid.
+
+### `npm run verify:lifecycle` — standings and item lifecycle
+
+Asserts the two rule systems converge on one race state. Standings must match
+true track progress on every frame (no refresh lag), an overtake flips the
+displayed position immediately, and finish classification is a strict,
+reproducible 1..N order even when finish times tie. On the item side a pickup
+can never be spent on the frame it was collected, pause freezes the whole
+field, and restart / quit-to-menu leave zero rockets, peels, fx rings, held
+items or dust behind. A long soak and eight restart cycles prove the pooled
+objects are bounded and return to the single-race baseline rather than growing
+with session length.
 
 ### `npm run verify:pages` — deployment check
 
