@@ -886,6 +886,8 @@ export async function run(ui: Widget) {
   };
   let building = false;
   let stepping = 0; // steps under way: the next one is submitted while the last is read back
+  /** A T-shirt is being put on or taken off without rebuilding the dress (see `setShirt`). */
+  let dressingShirt = false;
 
   // The dress as it was cut: its rest shape and triangles, which `slash` changes.
   let dress: { rest: Float32Array; faces: Uint32Array; pinned: number[]; segments: number; rows: number; top: number } | null = null;
@@ -946,6 +948,9 @@ export async function run(ui: Widget) {
     const worn = garment(which);
     if (!worn || building || path.length < 2) return;
     building = true;
+    // Every exit clears `building`, so a failed handover (a state read or a GPU creation error)
+    // can never lock the loop out of stepping and cutting again.
+    try {
     while (stepping) await new Promise((resolve) => setTimeout(resolve, 10));
     const { pinned } = worn;
     const given = worn.rest.length / 3, count = given + splits.length;
@@ -981,10 +986,14 @@ export async function run(ui: Widget) {
         pins = pinned.filter((v) => !free[v]);
       }
     }
-    const before = worn.cloth, now = before.mesh.geometry.getAttribute('position').array as Float32Array;
-    const shots = playback.shots, a = shots[shots.length - 2], b = shots[shots.length - 1];
-    const was = a && (which === 'shirt' ? a.shirt : a.cloth), is = b && (which === 'shirt' ? b.shirt : b.cloth);
-    const moving = was && is && was.length === now.length && is.length === now.length && b.time > a.time;
+    // The cloth's position and velocity from the solver at one instant, read directly (not from
+    // the playback shots, which lag a couple of steps and average over a display frame). The
+    // wait above made `stepping` 0, so no substep is submitted while this read is in flight. The
+    // cut pieces are mapped from exactly this state, so they continue with the motion they had
+    // at the cut instead of jumping to the rest shape or to a zero velocity.
+    const before = worn.cloth;
+    const state = await before.state();
+    if (state.positions.length !== 3 * given) throw new Error('cut state does not match the cloth');
     const rest = new Float32Array(3 * total), positions = new Float32Array(3 * total), velocities = new Float32Array(3 * total);
     /** A value at a vertex of the split mesh: a vertex on an edge takes it from the edge's ends. */
     const at = (values: ArrayLike<number>, v: number, c: number) => {
@@ -996,8 +1005,8 @@ export async function run(ui: Widget) {
       const from = cut.source[v];
       for (let c = 0; c < 3; c++) {
         rest[3 * v + c] = at(worn.rest, from, c);
-        positions[3 * v + c] = at(now, from, c);
-        if (moving) velocities[3 * v + c] = (at(is, from, c) - at(was, from, c)) / (b.time - a.time);
+        positions[3 * v + c] = at(state.positions, from, c);
+        velocities[3 * v + c] = at(state.velocities, from, c);
       }
     }
     // A copy lies where its original does, and vertices at the same place are welded together
@@ -1025,12 +1034,15 @@ export async function run(ui: Widget) {
     mesh.castShadow = mesh.receiveShadow = true;
     mesh.frustumCulled = false;
     mesh.visible = false;
+    let made: DrapeCloth | null = null;
     try {
-      const made = await drape.addCloth(mesh, {
+      made = await drape.addCloth(mesh, {
         pin: pins, material: materialSettings, start: { positions, velocities },
         contactRadius: which === 'shirt' ? SHIRT_CONTACT : undefined,
       });
-      drape.removeCloth(before);
+      // The new cloth takes the old one's place in the wearing order and the old solver, its
+      // contact pairs and its place in the step are released in one operation.
+      drape.replaceCloth(before, made);
       scene.remove(before.mesh);
       before.mesh.geometry.dispose();
       scene.add(mesh);
@@ -1038,7 +1050,7 @@ export async function run(ui: Widget) {
       const drawn = new SmoothSurface(mesh, settings.smooth);
       scene.add(drawn.mesh);
       if (which === 'shirt') {
-        Object.assign(shirt!, { cloth: made, surface: drawn, rest, faces: cut.faces });
+        Object.assign(shirt!, { cloth: made, surface: drawn, rest, faces: cut.faces, pinned: pins });
       } else {
         cloth = made;
         surface = drawn;
@@ -1053,9 +1065,25 @@ export async function run(ui: Widget) {
       layer();
       restartPlayback();
     } catch (error) {
+      // The new cloth may exist even if the swap or the drawing setup failed: take it and its
+      // geometry out so a failed cut leaves neither a live solver nor GPU buffers behind.
+      if (made) drape.removeCloth(made);
+      if (mesh.parent) scene.remove(mesh);
+      geometry.dispose();
       stats.textContent = String(error);
     }
-    building = false;
+    } catch (error) {
+      stats.textContent = String(error);
+    } finally {
+      building = false;
+      // A Reset or resolution change asked for a rebuild while this cut was in flight: `rebuild`
+      // latched `rebuildAgain` and returned. Make that round once the cut's cloth swap is done, so
+      // the request is not dropped (rapid automated sequences can overlap the two).
+      if (rebuildAgain) {
+        rebuildAgain = false;
+        void rebuild();
+      }
+    }
   }
 
   /*
@@ -1326,7 +1354,7 @@ export async function run(ui: Widget) {
     stroke.length = 0;
     traceLine.setAttribute('points', '');
     const { which, path, splits } = cuts[0].on >= 3 || cuts[0].on >= cuts[1].on ? cuts[0] : cuts[1];
-    if (path.length > 1) cutDress(path, which, splits);
+    if (path.length > 1) void cutDress(path, which, splits).catch((error) => { stats.textContent = String(error); });
   };
   renderer.domElement.addEventListener('pointerup', endStroke);
   renderer.domElement.addEventListener('pointercancel', endStroke);
@@ -1336,7 +1364,7 @@ export async function run(ui: Widget) {
   let rebuildAgain = false, settling = false, frozen = false;
   const SETTLE = 0.3; // seconds the cloth is given after the arms are down
   async function rebuild(): Promise<void> {
-    if (building || settling) {
+    if (building || settling || dressingShirt) {
       rebuildAgain = true;
       return;
     }
@@ -1354,13 +1382,9 @@ export async function run(ui: Widget) {
       surface?.dispose();
       surface = null;
     }
-    if (shirt) {
-      drape.removeCloth(shirt.cloth);
-      scene.remove(shirt.cloth.mesh);
-      shirt.cloth.mesh.geometry.dispose();
-      shirt.surface.dispose();
-      shirt = null;
-    }
+    // The shirt has its own add/remove path (`undressShirt`); a rebuild clears it too so the dress
+    // is rebuilt from the arms-out pose and the chosen shirt setting is applied fresh below.
+    undressShirt();
     // The dress is cut with the arms out to the sides and the arms then come down onto it. Cut in
     // the standing pose, the skirt would be built around the hands hanging at the hips, and a hand
     // that starts inside the skirt stays there and drags it along.
@@ -1394,36 +1418,7 @@ export async function run(ui: Widget) {
       surface = new SmoothSurface(mesh, settings.smooth);
       mesh.visible = false;
       scene.add(surface.mesh);
-      if (settings.shirt) {
-        const arm = new THREE.Vector3();
-        actor.traverse((object) => { if (/LeftArm$/.test(object.name)) object.getWorldPosition(arm); });
-        // The same grid at every quality: on a coarser one (3 cm and up) a shoulder slipped between
-        // the vertices and out through the neck in the run.
-        const cut = buildShirt(0.0215, arm, WAIST);
-        const flat = Float32Array.from(cut.geometry.getAttribute('position').array);
-        const worn = new THREE.Mesh(cut.geometry, shirtMaterial);
-        worn.castShadow = worn.receiveShadow = true;
-        worn.frustumCulled = false;
-        worn.visible = false;
-        scene.add(worn);
-        // The shoulder seams next to the neck rest on the shoulders and ride on the body from there.
-        // (Not the neck: found within reach of a seam's end, it lifted the collar's corners up onto it.)
-        const upper = sampleBody(skinned(actor), /(Spine1|Spine2|LeftShoulder|RightShoulder)$/);
-        for (const v of cut.hung) {
-          let highest = -Infinity;
-          for (let i = 0; i < upper.positions.length; i += 3) {
-            if (Math.hypot(upper.positions[i] - cut.worn[3 * v], upper.positions[i + 2] - cut.worn[3 * v + 2]) < 0.025) highest = Math.max(highest, upper.positions[i + 1]);
-          }
-          if (highest > 0) cut.worn[3 * v + 1] = Math.min(highest, arm.y + 0.06) + 0.012;
-        }
-        const shirtCloth = await drape.addCloth(worn, { pin: cut.hung, material: materialSettings, contactRadius: SHIRT_CONTACT, start: { positions: cut.worn } });
-        const shirtSurface = new SmoothSurface(worn, settings.smooth);
-        scene.add(shirtSurface.mesh);
-        shirt = {
-          cloth: shirtCloth, surface: shirtSurface, attachment: new Attachment(cut.hung, cut.worn, upper),
-          rest: flat, faces: Uint32Array.from(cut.geometry.getIndex()!.array), pinned: cut.hung,
-        };
-      }
+      if (settings.shirt) shirt = await dressShirt();
       layer();
       restartPlayback();
     } catch (error) {
@@ -1530,7 +1525,102 @@ export async function run(ui: Widget) {
   let bladeTime = 0; // simulated seconds in cut mode
   let held: ReturnType<typeof pose> | null = null; // the pose the character is held in while it is cut
   const cutButton = dressFolder.add(settings, 'cut').name('cut the clothes');
-  const shirtControl = dressFolder.add(settings, 'shirt').onChange(() => { fitMargin(); rebuild(); });
+  /**
+   * Put the T-shirt on over the dress. It is its own cloth added after the dress in the wearing
+   * order, so it steps and collides with the body like the dress and is drawn over it via
+   * `layer`; the dress itself is not touched and a cut already made in it stays. A shirt already
+   * worn is removed first. The shirt is built on the pose the actor is in now (during a rebuild
+   * that is the arms-out pose; from the widget switch it is the live pose), and its hung shoulder
+   * seams are pinned to the skin.
+   */
+  async function dressShirt() {
+    undressShirt();
+    const arm = new THREE.Vector3();
+    actor.traverse((object) => { if (/LeftArm$/.test(object.name)) object.getWorldPosition(arm); });
+    // The same grid at every quality: on a coarser one (3 cm and up) a shoulder slipped between
+    // the vertices and out through the neck in the run.
+    const cut = buildShirt(0.0215, arm, WAIST);
+    const flat = Float32Array.from(cut.geometry.getAttribute('position').array);
+    const worn = new THREE.Mesh(cut.geometry, shirtMaterial);
+    worn.castShadow = worn.receiveShadow = true;
+    worn.frustumCulled = false;
+    worn.visible = false;
+    scene.add(worn);
+    // The shoulder seams next to the neck rest on the shoulders and ride on the body from there.
+    // (Not the neck: found within reach of a seam's end, it lifted the collar's corners up onto it.)
+    const upper = sampleBody(skinned(actor), /(Spine1|Spine2|LeftShoulder|RightShoulder)$/);
+    for (const v of cut.hung) {
+      let highest = -Infinity;
+      for (let i = 0; i < upper.positions.length; i += 3) {
+        if (Math.hypot(upper.positions[i] - cut.worn[3 * v], upper.positions[i + 2] - cut.worn[3 * v + 2]) < 0.025) highest = Math.max(highest, upper.positions[i + 1]);
+      }
+      if (highest > 0) cut.worn[3 * v + 1] = Math.min(highest, arm.y + 0.06) + 0.012;
+    }
+    const shirtCloth = await drape.addCloth(worn, { pin: cut.hung, material: materialSettings, contactRadius: SHIRT_CONTACT, start: { positions: cut.worn } });
+    const shirtSurface = new SmoothSurface(worn, settings.smooth);
+    scene.add(shirtSurface.mesh);
+    const made = {
+      cloth: shirtCloth, surface: shirtSurface, attachment: new Attachment(cut.hung, cut.worn, upper),
+      rest: flat, faces: Uint32Array.from(cut.geometry.getIndex()!.array), pinned: cut.hung,
+    };
+    shirt = made;
+    layer();
+    return made;
+  }
+  /**
+   * Take the T-shirt off: remove its cloth and solver (GPU buffers released by `removeCloth`),
+   * its drawn subdivision surface and its simulation mesh/geometry, and clear its stencil
+   * layering. Nothing of the shirt stays in the simulation, the scene or the material state. The
+   * shared colour material is kept for the next shirt.
+   */
+  function undressShirt() {
+    if (!shirt) return;
+    drape.removeCloth(shirt.cloth);
+    shirt.surface.dispose();
+    shirt.cloth.mesh.removeFromParent();
+    shirt.cloth.mesh.geometry.dispose();
+    shirt = null;
+    layer();
+  }
+  /**
+   * The T-shirt switch puts the shirt on or takes it off without rebuilding the dress: a cut in
+   * the dress survives and no dress solver or mesh is recreated, so repeated dressing never
+   * accumulates cloths or resources. A rebuild or another swap in flight is waited out (the
+   * rebuild applies the current `settings.shirt` itself); while a new shirt settles the picture
+   * is held for a short moment, as in a rebuild.
+   */
+  async function setShirt(on: boolean) {
+    if (dressingShirt) return;
+    dressingShirt = true;
+    try {
+      while (stepping || building || settling) await new Promise((resolve) => setTimeout(resolve, 10));
+      if (on !== !!shirt) {
+        frozen = true;
+        try {
+          if (on) await dressShirt();
+          else undressShirt();
+        } catch (error) {
+          stats.textContent = String(error);
+        }
+        // The playback shots hold copies of the old garments' arrays and do not fit the new ones.
+        restartPlayback();
+        if (on && cloth) {
+          settling = true;
+          const frame = settings.substepsPerFrame * drape.params.dt;
+          for (let time = 0; time < SETTLE; time += frame) await advance();
+          playback.shots.splice(0, Math.max(0, playback.shots.length - 1)); // straight to the last of them
+          settling = false;
+        }
+        frozen = false;
+      }
+    } finally {
+      dressingShirt = false;
+    }
+  }
+  const shirtControl = dressFolder.add(settings, 'shirt').onChange((on: boolean) => {
+    fitMargin();
+    void setShirt(on);
+  });
   const shirtColorControl = dressFolder.addColor(shirtMaterial, 'color').name('shirt color');
   const mirrorControl = dressFolder.add(settings, 'mirror').name('floor reflection').onChange(showMirror);
   const materialFolder = gui.addFolder('material');
@@ -1770,7 +1860,7 @@ export async function run(ui: Widget) {
     return behind > -0.5 * frame;
   };
   let draining = false;
-  const ready = () => !!cloth && !!attachment && !settings.paused && !building && !settling && stepping < (draining ? 1 : drape.maxPending) && inSight;
+  const ready = () => !!cloth && !!attachment && !settings.paused && !building && !settling && !dressingShirt && stepping < (draining ? 1 : drape.maxPending) && inSight;
 
   // Frames drawn and cloth updates finished, counted over half a second.
   const fps = { drawn: 0, stepped: 0, since: performance.now(), display: 0, cloth: 0 };
@@ -1802,6 +1892,7 @@ export async function run(ui: Widget) {
         `backend   ${drape.backend} ${drape.backend === 'webgpu' ? drape.precision : ''}\n` +
         `dress     ${cloth.vertexCount} vertices simulated${surface ? `, ${surface.mesh.geometry.getAttribute('position').count} drawn` : ''}\n` +
         (shirt ? `shirt     ${shirt.cloth.vertexCount} vertices simulated\n` : '') +
+        `garments  ${drape.cloths.length} simulated${drape.backend === 'webgpu' ? `, ${(drape.memoryBytes / 1048576).toFixed(1)} MB solver buffers` : ''}\n` +
         `fps       ${fps.display.toFixed(0)} drawn, ${fps.cloth.toFixed(0)} cloth updates\n` +
         `frame     ${smoothed.toFixed(1)} ms  (${drape.lastSubsteps} substeps x ${drape.params.iterations} iterations)\n` +
         `sim rate  ${(fps.cloth * drape.lastSubsteps * drape.params.dt).toFixed(2)}x real time`;
@@ -1842,5 +1933,5 @@ export async function run(ui: Widget) {
     return `${animation}: longest edge ${(longest * 100).toFixed(1)} cm at frame ${longestAt}` +
       `${failedAt ? `, NOT FINITE at frame ${failedAt}` : ''}, ${((performance.now() - started) / frames).toFixed(1)} ms/frame`;
   };
-  Object.assign(window, { raycaster, aim, drape, scene, getCloth: () => cloth, getSurface: () => surface, getShirt: () => shirt, playback, settings, actions, advance, playAnimation, bench, slash, loadDance, actor, bladePath, cutDress, camera });
+  Object.assign(window, { raycaster, aim, drape, scene, getCloth: () => cloth, getSurface: () => surface, getShirt: () => shirt, playback, settings, actions, advance, playAnimation, bench, slash, loadDance, actor, bladePath, cutDress, setShirt, dressShirt, undressShirt, camera });
 }

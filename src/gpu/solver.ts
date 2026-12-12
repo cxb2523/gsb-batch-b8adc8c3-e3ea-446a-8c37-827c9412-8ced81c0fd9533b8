@@ -216,6 +216,8 @@ export class GpuSolver implements SolverBackend {
   private latest: Promise<Float32Array> | null = null;
   /** Staging buffers not in use. A readback takes one, so several can be under way at once. */
   private staging: GPUBuffer[] = [];
+  /** The same pool for `readState`, which copies positions and velocities together. */
+  private stateStaging: GPUBuffer[] = [];
   private stagingMade: GPUBuffer[] = [];
   /** Counts resets: a readback begun before one says nothing about the cloth after it. */
   private epoch = 0;
@@ -735,6 +737,83 @@ export class GpuSolver implements SolverBackend {
     return (this.latest = read);
   }
 
+  /**
+   * Positions and velocities from the same instant, for a cloth handed on to another one (see
+   * `SolverBackend.readState`). The copies are queued after every substep already submitted, and
+   * the read goes through the same chain as `readPositions`, so the two see the same state. It
+   * also refreshes the pair-capacity / motion bookkeeping the next `step()` uses, exactly as a
+   * position readback would.
+   */
+  readState(): Promise<{ positions: Float32Array; velocities: Float32Array }> {
+    if (this.disposed) return Promise.reject(new Error('three-drape: solver disposed'));
+    const { pos, vel, cinfo } = this.buffers;
+    const bytes = this.vertexCount * 16; // each state buffer stores xyz in a vec4
+    let staging = this.stateStaging.pop();
+    if (!staging) {
+      staging = this.device.createBuffer({ size: 2 * bytes + 32, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+      this.stagingMade.push(staging);
+    }
+    const buffer = staging;
+    const encoder = this.device.createCommandEncoder();
+    encoder.copyBufferToBuffer(pos, 0, buffer, 0, bytes);
+    encoder.copyBufferToBuffer(vel, 0, buffer, bytes, bytes);
+    encoder.copyBufferToBuffer(cinfo, 0, buffer, 2 * bytes, 32);
+    this.device.queue.submit([encoder.finish()]);
+    const steps = this.stepsSinceRead, epoch = this.epoch;
+    this.stepsSinceRead = 0;
+    const mapped = buffer.mapAsync(GPUMapMode.READ);
+    const read = this.readChain.then(async () => {
+      await mapped;
+      const range = buffer.getMappedRange();
+      const positionData = new Float32Array(range, 0, this.vertexCount * 4);
+      const velocityData = new Float32Array(range, bytes, this.vertexCount * 4);
+      const info = new Uint32Array(range, 2 * bytes, 8);
+      const wanted = info[3], longestRow = info[4];
+      const positions = new Float32Array(this.vertexCount * 3);
+      const velocities = new Float32Array(this.vertexCount * 3);
+      for (let v = 0; v < this.vertexCount; v++) {
+        positions[3 * v] = positionData[4 * v];
+        positions[3 * v + 1] = positionData[4 * v + 1];
+        positions[3 * v + 2] = positionData[4 * v + 2];
+        velocities[3 * v] = velocityData[4 * v];
+        velocities[3 * v + 1] = velocityData[4 * v + 1];
+        velocities[3 * v + 2] = velocityData[4 * v + 2];
+      }
+      buffer.unmap();
+      this.stateStaging.push(buffer);
+      if (epoch !== this.epoch) return { positions, velocities }; // a reset happened meanwhile
+      this.wanted = wanted;
+      this.longestRow = longestRow;
+      const { edges } = this.model;
+      let longest = 0;
+      for (let e = 0; e < edges.length; e += 2) {
+        const a = 3 * edges[e], b = 3 * edges[e + 1];
+        longest = Math.max(longest, (positions[a] - positions[b]) ** 2 + (positions[a + 1] - positions[b + 1]) ** 2 + (positions[a + 2] - positions[b + 2]) ** 2);
+      }
+      this.longestSeen = Math.sqrt(longest);
+      const last = this.lastRead;
+      if (last && steps > 0) {
+        let moved = 0;
+        for (let i = 0; i < positions.length; i += 3) {
+          moved = Math.max(moved, (positions[i] - last[i]) ** 2 + (positions[i + 1] - last[i + 1]) ** 2 + (positions[i + 2] - last[i + 2]) ** 2);
+        }
+        this.travel = Math.sqrt(moved) / steps;
+      }
+      this.lastRead = positions;
+      return { positions, velocities };
+    });
+    this.readChain = read.catch(() => undefined);
+    return read;
+  }
+
+  /** Bytes of every GPU buffer the solver holds, including its readback staging buffers. */
+  get memoryBytes() {
+    let bytes = 0;
+    for (const buffer of Object.values(this.buffers)) bytes += buffer.size;
+    for (const buffer of this.stagingMade) bytes += buffer.size;
+    return bytes;
+  }
+
   setPinTargets(targets: Float32Array) {
     for (let v = 0; v < this.vertexCount; v++) this.vstatic.set(targets.subarray(3 * v, 3 * v + 3), 8 * v);
     this.device.queue.writeBuffer(this.buffers.vstatic, 0, this.vstatic as GPUAllowSharedBufferSource);
@@ -766,6 +845,14 @@ export class GpuSolver implements SolverBackend {
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
-    for (const buffer of [...Object.values(this.buffers), ...this.stagingMade]) buffer.destroy();
+    // `stagingMade` owns every staging buffer ever created (both readback pools); destroy each
+    // exactly once along with the solver's storage buffers.
+    for (const buffer of Object.values(this.buffers)) buffer.destroy();
+    for (const buffer of this.stagingMade) buffer.destroy();
+    this.buffers = {};
+    this.staging.length = 0;
+    this.stateStaging.length = 0;
+    this.stagingMade.length = 0;
+    this.latest = null;
   }
 }

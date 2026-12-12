@@ -9,7 +9,7 @@
 import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
 import { queryBody, type BodyFrame, type BodyMesh } from '../src/body';
-import { Drape, SmoothSurface, cutAlong } from '../src/index';
+import { Drape, SmoothSurface, cutAlong, layerGarments } from '../src/index';
 import { parseWeights } from '../src/weights';
 
 const file = readFileSync(new URL('../public/nedo-weights.bin', import.meta.url));
@@ -170,6 +170,28 @@ async function world() {
     `a cut across a sheet leaves ${pieces(across.source.length, across.faces)} pieces and ${across.source.length - 25} new vertices, a slit to the centre ` +
     `${slit.source.length - 25}, a cut inside ${inner.source.length - 25}; a cloth started at 0.3 m/s without gravity travelled ` +
     `${(travelled * 1000).toFixed(1)} mm in 0.1 s`);
+}
+
+// 6. Layering garments, and taking one off: the stencil settings of a garment no longer worn are
+//    cleared, so it is drawn as an ordinary mesh again (the removed garment's mesh is gone).
+{
+  const inner = new THREE.Mesh(new THREE.PlaneGeometry(0.1, 0.1), new THREE.MeshBasicMaterial());
+  const outer = new THREE.Mesh(new THREE.PlaneGeometry(0.1, 0.1), new THREE.MeshBasicMaterial());
+  const innerMaterial = inner.material as THREE.MeshBasicMaterial;
+  const outerMaterial = outer.material as THREE.MeshBasicMaterial;
+  layerGarments([inner, outer]);
+  const twoOn = innerMaterial.stencilWrite && innerMaterial.stencilRef === 1 && outerMaterial.stencilRef === 2
+    && inner.renderOrder > outer.renderOrder; // the outer (rank 2) is drawn first
+  layerGarments([inner]); // the shirt is taken off
+  const cleared = !innerMaterial.stencilWrite && inner.renderOrder === 0;
+  // A fresh outer material left over from a previous layering is cleared when its mesh is absent.
+  layerGarments([inner, outer]);
+  layerGarments([inner]);
+  const outerCleared = !outerMaterial.stencilWrite && outer.renderOrder === 0;
+  check('a garment taken off loses its stencil settings', twoOn && cleared && outerCleared,
+    `with two garments the inner was stencilled (ref ${innerMaterial.stencilRef}) and drawn after the outer; ` +
+    `on its own inner stencilWrite=${innerMaterial.stencilWrite} renderOrder=${inner.renderOrder}; ` +
+    `removed outer stencilWrite=${outerMaterial.stencilWrite} renderOrder=${outer.renderOrder}`);
 }
 
 process.exit(failures ? 1 : 0);

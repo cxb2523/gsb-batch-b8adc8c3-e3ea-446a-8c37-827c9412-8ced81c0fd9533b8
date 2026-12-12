@@ -153,14 +153,28 @@ export interface SolverBackend {
   readonly vertexCount: number;
   /** Cloth-cloth contact pairs currently tracked. */
   readonly contacts: { count: number; queryRadius: number };
+  /**
+   * Bytes of memory the solver holds: its GPU buffers (and staging buffers) on WebGPU, 0 on the
+   * CPU (the arrays are ordinary JS memory and go with the solver object). Used to verify that a
+   * removed cloth has let go of its resources.
+   */
+  readonly memoryBytes: number;
   /** Advance one substep with the given parameters and colliders. */
   step(params: SolverParams, material: Material, colliders: ColliderData[], body?: BodyFrame): void;
   /** Latest positions (xyz per vertex). Resolves once all queued steps have finished. */
   readPositions(): Promise<Float32Array>;
+  /**
+   * Latest positions AND velocities (xyz per vertex), from the same instant. Resolves once all
+   * queued steps have finished, like `readPositions`. This is the state a cut or a garment swap
+   * hands on to the cloth that follows: the new cloth starts exactly where the old one is and
+   * moves exactly as it moves, so a cut piece neither jumps nor is reset to rest.
+   */
+  readState(): Promise<{ positions: Float32Array; velocities: Float32Array }>;
   /** Overwrite pin targets (xyz per vertex; only pinned vertices are read). */
   setPinTargets(targets: Float32Array): void;
   /** Reset positions to the given state, at rest unless velocities are given, with fresh optimizer history. */
   reset(positions: Float32Array, velocities?: Float32Array): void;
+  /** Free every buffer / table the solver owns. Idempotent. */
   dispose(): void;
 }
 

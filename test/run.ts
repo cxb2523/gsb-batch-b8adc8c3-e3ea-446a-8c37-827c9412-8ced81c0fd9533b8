@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 
 const runs = [
   ['mesh.test.ts'],
+  ['lifecycle.test.ts'],
+  ['cycles.test.ts'],
   ['cpu.test.ts', 'quick'],
   ['cpu.test.ts', 'drape'],
   ['cpu.test.ts', 'carry'],

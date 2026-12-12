@@ -715,6 +715,16 @@ export class CpuSolver implements SolverBackend {
     return Float32Array.from(this.positions);
   }
 
+  /** Positions and the (neighbour-smoothed) velocity from the same end-of-substep instant. */
+  async readState() {
+    return { positions: Float32Array.from(this.positions), velocities: Float32Array.from(this.velocity) };
+  }
+
+  /** The solver's arrays are JavaScript memory, freed with the solver: there is no GPU allocation to count. */
+  get memoryBytes() {
+    return 0;
+  }
+
   setPinTargets(targets: Float32Array) {
     this.pinTargets = Float64Array.from(targets);
   }

@@ -191,12 +191,29 @@ function skinData(mesh: SkinnedMesh) {
   return data;
 }
 
+/**
+ * A cloth's state at one instant, in world space and in the mesh's own vertex order (three
+ * numbers per position-attribute vertex; welded copies share one simulated vertex). Hand this to
+ * `addCloth(mesh, { start: state })` — or use `Drape.replaceCloth` — so a cut or a garment swap
+ * continues the motion instead of restarting from the rest shape.
+ */
+export interface ClothState {
+  positions: Float32Array;
+  velocities: Float32Array;
+}
+
 /** A Three.js mesh driven by the solver. Change `material` at any time; it is read every step. */
 export class DrapeCloth {
   material: Material;
   /** Collider contact radius of this cloth alone; undefined uses `params.contactRadius`. */
   contactRadius?: number;
   /** @internal */ pinsDirty = false;
+  /**
+   * Set by `Drape.removeCloth` / `replaceCloth`: the solver is (or is about to be) gone and the
+   * mesh must no longer be written or pinned. A cloth may be removed more than once; the second
+   * call is a no-op.
+   */
+  disposed = false;
   /** Per welded vertex, also the ones the solver does not see (see `solverIndex`). */
   private pinTargets: Float32Array;
   /** Pin targets reached at the end of the last step. */
@@ -242,14 +259,48 @@ export class DrapeCloth {
 
   /** Move a pinned vertex. `index` refers to the mesh's position attribute; `position` is in world space. */
   setPinPosition(index: number, position: Vector3) {
+    if (this.disposed) return;
     const v = this.vertexMap[index];
     if (!this.pinnedAll[v]) throw new Error(`three-drape: vertex ${index} is not pinned`);
     this.pinTargets.set([position.x, position.y, position.z], 3 * v);
     this.pinsDirty = true;
   }
 
+  /**
+   * Where the cloth is and how it moves now, as world-space positions and velocities in the
+   * mesh's vertex order (see `ClothState`), for handing on to a cloth that follows it:
+   * `addCloth(mesh, { start })` or `Drape.replaceCloth(this, next)`. Resolves when every step
+   * submitted so far has finished, so a cut or a swap made from a pointer event or a frame
+   * callback starts from the latest simulated state and its velocity rather than from the rest
+   * shape or a lagged drawn frame.
+   */
+  async state(): Promise<ClothState> {
+    if (this.disposed) throw new Error('three-drape: this cloth has been removed');
+    const { positions, velocities } = await this.solver.readState();
+    return { positions: this.expand(positions), velocities: this.expand(velocities, true) };
+  }
+
+  /**
+   * Spread an array over the solver's (welded, compacted) vertices back to the mesh's position
+   * attribute vertices: every welded copy gets the same value. Vertices the solver does not see
+   * only follow their pins: for positions they are where their pin was applied; for velocities
+   * they carry none of their own (they are kinematic).
+   */
+  private expand(from: Float32Array, velocity = false): Float32Array {
+    const out = new Float32Array(3 * this.vertexMap.length);
+    const placed = velocity ? this.pinTargets : this.pinApplied;
+    for (let i = 0; i < this.vertexMap.length; i++) {
+      const w = this.vertexMap[i];
+      const v = this.solverIndex[w];
+      if (v >= 0) out.set(from.subarray(3 * v, 3 * v + 3), 3 * i);
+      else if (!velocity) out.set(placed.subarray(3 * w, 3 * w + 3), 3 * i);
+    }
+    return out;
+  }
+
   /** Back to where the cloth was when it was added, at rest. (@internal `velocities`: per welded vertex.) */
   reset(velocities?: Float32Array) {
+    if (this.disposed) return;
     this.pinTargets.set(this.initial);
     this.pinApplied.set(this.initial);
     this.pinsDirty = false;
@@ -262,7 +313,7 @@ export class DrapeCloth {
    * evenly over the substeps: arriving in the first one would yank the cloth attached to them.
    */
   pinFrames(substeps: number): Float32Array[] | null {
-    if (!this.pinsDirty) return null;
+    if (!this.pinsDirty || this.disposed) return null;
     this.pinsDirty = false;
     const from = this.pinApplied, to = this.pinTargets;
     const index = this.solverIndex, count = 3 * this.model.vertexCount;
@@ -283,6 +334,7 @@ export class DrapeCloth {
 
   /** @internal Copy simulated world-space positions back into the mesh geometry. */
   write(positions: Float32Array) {
+    if (this.disposed) return;
     const attribute = this.mesh.geometry.getAttribute('position') as BufferAttribute;
     const local = this.toLocal.copy(this.mesh.matrixWorld).invert().elements;
     for (let i = 0; i < this.vertexMap.length; i++) {
@@ -401,6 +453,8 @@ export class Drape {
   maxPending = 2;
   private pending: Promise<void> = Promise.resolve();
   private pendingCount = 0;
+  /** Cloths removed while a step was under way: their solvers are freed when that step comes back. */
+  private disposing: DrapeCloth[] = [];
 
   private constructor(
     readonly backend: 'webgpu' | 'cpu',
@@ -469,10 +523,59 @@ export class Drape {
     return cloth;
   }
 
+  /**
+   * Stop simulating a cloth and release what it held: its GPU buffers (or its arrays on the CPU),
+   * its contact pairs and its place in `step()`. Its mesh is no longer written, and a step that
+   * was under way when it was removed does not write to it either.
+   *
+   * A step (and the readbacks it queued through this solver) may still be on its way back from the
+   * GPU. The cloth is marked dead at once so nothing new is submitted for it and no late result
+   * touches its mesh; its solver's buffers are freed only once no step is under way (see
+   * `flushDisposing`). Removing the same cloth twice is a no-op, so a cut that swaps the old
+   * garment for the new one and a later rebuild that removes whatever is worn cannot double-free.
+   */
   removeCloth(cloth: DrapeCloth) {
+    if (cloth.disposed) return;
     const at = this.cloths.indexOf(cloth);
     if (at >= 0) this.cloths.splice(at, 1);
-    cloth.solver.dispose();
+    cloth.disposed = true;
+    if (this.pendingCount > 0) this.disposing.push(cloth);
+    else cloth.solver.dispose();
+  }
+
+  /** Free the solvers of cloths removed while steps were in flight, once none is. */
+  private flushDisposing() {
+    if (this.pendingCount > 0) return;
+    for (const cloth of this.disposing.splice(0)) cloth.solver.dispose();
+  }
+
+  /**
+   * Swap one cloth for another in one atomic operation: the old cloth is removed (its solver, its
+   * contact pairs and its place in the step are let go of) and the new one takes the old one's
+   * index in `cloths`, i.e. its place in the wearing order used by `layerGarments`. Nothing of the
+   * old cloth remains in the simulation or in the order of the new one: the next `step()` runs the
+   * current cloths with their own state and pair lists. This is what a cut does
+   * (`cutAlong` makes the cut mesh, `addCloth(mesh, { start: old.state() })` carries the motion)
+   * and what putting a garment on over another does.
+   */
+  replaceCloth(previous: DrapeCloth, next: DrapeCloth): DrapeCloth {
+    if (previous === next) return next;
+    const nextAt = this.cloths.indexOf(next);
+    if (nextAt >= 0) this.cloths.splice(nextAt, 1); // the new cloth was just added: take it out first
+    const at = this.cloths.indexOf(previous);
+    this.removeCloth(previous); // takes it out of `cloths`, marks it dead and frees its solver
+    this.cloths.splice(at < 0 ? this.cloths.length : Math.min(at, this.cloths.length), 0, next);
+    return next;
+  }
+
+  /** The cloths in wearing order, from the innermost garment first to the outermost last. */
+  get garmentOrder(): DrapeCloth[] {
+    return [...this.cloths];
+  }
+
+  /** Bytes of solver memory held by the cloths currently being simulated (GPU buffers; 0 on CPU). */
+  get memoryBytes() {
+    return this.cloths.reduce((sum, cloth) => sum + cloth.solver.memoryBytes, 0);
   }
 
   /**
@@ -641,12 +744,14 @@ export class Drape {
     this.pending = (async () => {
       await before.catch(() => undefined); // results are written in the order of the steps
       const positions = await Promise.all(reads);
-      // A cloth taken off while this step was under way has no mesh to write to any more.
-      cloths.forEach((cloth, c) => this.cloths.includes(cloth) && cloth.write(positions[c]));
+      // A cloth taken off while this step was under way is marked dead: its mesh must not be
+      // written, and its solver's buffers are freed by the finally once every step is back.
+      cloths.forEach((cloth, c) => { if (!cloth.disposed) cloth.write(positions[c]); });
       this.lastStepMs = performance.now() - started;
       this.lastSubsteps = substeps;
     })().finally(() => {
       this.pendingCount--;
+      this.flushDisposing();
     });
     return this.pending;
   }
@@ -664,6 +769,10 @@ export class Drape {
   }
 
   dispose() {
-    for (const cloth of this.cloths.splice(0)) cloth.solver.dispose();
+    for (const cloth of this.cloths.splice(0)) {
+      cloth.disposed = true;
+      cloth.solver.dispose();
+    }
+    for (const cloth of this.disposing.splice(0)) cloth.solver.dispose();
   }
 }
