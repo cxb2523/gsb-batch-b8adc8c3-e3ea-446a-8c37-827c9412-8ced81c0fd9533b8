@@ -524,15 +524,15 @@ class Annunciator {
     this.last = '';
   }
   draw(ind) {
-    const items = [['VOLTS', ind && ind.lowVolts, '#e0362c'], ['VAC', ind && ind.lowVac, '#f0a23a'], ['OIL PRESS', ind && ind.lowOil, '#e0362c'], ['LOW FUEL', ind && (ind.fuelL < 9 || ind.fuelR < 9) && ind.avionics, '#f0a23a'], ['TURN', ind && ind.tcFlag, '#f0a23a']];
+    const items = [['STALL', ind && ind.stall, '#e0362c'], ['VOLTS', ind && ind.lowVolts, '#e0362c'], ['VAC', ind && ind.lowVac, '#f0a23a'], ['OIL PRESS', ind && ind.lowOil, '#e0362c'], ['LOW FUEL', ind && (ind.fuelL < 9 || ind.fuelR < 9) && ind.avionics, '#f0a23a'], ['TURN', ind && ind.tcFlag, '#f0a23a']];
     const key = items.map((i) => (i[1] ? 1 : 0)).join('');
     if (key === this.last) return; this.last = key;
     const x = this.x; x.fillStyle = '#101112'; x.fillRect(0, 0, 512, 48);
     x.textAlign = 'center'; x.textBaseline = 'middle'; x.font = `700 19px ${FONT}`;
     items.forEach(([name, on, col], i) => {
-      const px = 8 + i * 100;
-      x.fillStyle = on ? col : '#1c1d1f'; x.fillRect(px, 6, 94, 36);
-      x.fillStyle = on ? '#0a0a0b' : '#2c2d30'; x.fillText(name, px + 47, 25);
+      const px = 4 + i * 84;
+      x.fillStyle = on ? col : '#1c1d1f'; x.fillRect(px, 6, 80, 36);
+      x.fillStyle = on ? '#0a0a0b' : '#2c2d30'; x.fillText(name, px + 40, 25);
     });
     this.tex.needsUpdate = true;
   }

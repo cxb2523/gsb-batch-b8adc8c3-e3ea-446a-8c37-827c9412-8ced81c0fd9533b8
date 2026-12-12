@@ -144,6 +144,109 @@ function flying({ ias = 95, alt = 1500, heading = 0, throttle = 0.65 } = {}) {
   check('...then the engine seizes', sys.seized && !fm.out.firing);
 }
 
+// ---- recovery: leaving the icing conditions or heating the pitot must return every
+//      pitot-static instrument to the truth, together, never leave one frozen behind
+{
+  const { fm, sys, run } = flying({ ias: 100 });
+  run(60);
+  run(420, { ...clear, oat: -7, lwc: 1 });                 // freeze both the wing and the pitot
+  check('Icing leaves the pitot trapped', sys.trapPitot !== null && sys.ice > 0.5, `ice ${sys.ice.toFixed(2)}`);
+  run(900, { ...clear, oat: 10, lwc: 0 });                // fly out into warm, dry air
+  check('Leaving the cloud melts the airframe ice', sys.ice < 0.05, `ice ${sys.ice.toFixed(3)}`);
+  check('...and clears the pitot', sys.trapPitot === null, `pitotIce ${sys.pitotIce.toFixed(3)}`);
+  check('Recovered airspeed matches the true airspeed', Math.abs(sys.ind.ias - fm.out.ias) / KT < 5,
+    `${(sys.ind.ias / KT).toFixed(1)} vs ${(fm.out.ias / KT).toFixed(1)} kt`);
+  check('Recovered VSI matches the true VSI', Math.abs(sys.ind.vsInd - fm.out.vsInd) < 0.5,
+    `${(sys.ind.vsInd / FT * 60).toFixed(0)} vs ${(fm.out.vsInd / FT * 60).toFixed(0)} fpm`);
+  check('Recovered altimeter matches the true altitude', Math.abs(sys.ind.altInd - fm.out.altInd) / FT < 25,
+    `${(sys.ind.altInd / FT).toFixed(0)} vs ${(fm.out.altInd / FT).toFixed(0)} ft`);
+}
+{
+  // pitot heat switched on after the blockage: the trap releases and the ASI comes home
+  const { fm, sys, run } = flying({ ias: 100 });
+  run(300, { ...clear, oat: -7, lwc: 1 });
+  check('Unheated pitot is blocked', sys.trapPitot !== null);
+  sys.sw.pitotHeat = true;
+  run(120);
+  check('Pitot heat releases the blockage', sys.trapPitot === null && sys.pitotIce === 0);
+  check('ASI is correct again after heating', Math.abs(sys.ind.ias - fm.out.ias) / KT < 5);
+}
+{
+  // "Fix everything" after real icing: no stale trap keeps the airspeed wrong
+  const { fm, sys, run } = flying({ ias: 100 });
+  run(300, { ...clear, oat: -7, lwc: 1 });
+  check('Pitot holds ice before the repair', sys.pitotIce >= 1 && sys.trapPitot !== null);
+  sys.repair(); run(2);
+  check('Repair clears accumulated pitot and carb ice', sys.pitotIce === 0 && sys.carbIce === 0 && sys.trapPitot === null);
+  check('ASI reads truth immediately after repair', Math.abs(sys.ind.ias - fm.out.ias) / KT < 5);
+}
+
+// ---- static blockage: altimeter and VSI freeze as one, and unfreeze together
+{
+  const { fm, sys, ap, run } = flying();
+  run(30);
+  const frozen = fm.out.altInd;
+  sys.fail('static'); run(5);
+  ap.alt += 300; run(40);
+  check('Blocked static freezes the altimeter', Math.abs(sys.ind.altInd - frozen) / FT < 15);
+  check('Blocked static pins the VSI at zero', Math.abs(sys.ind.vsInd) < 0.05);
+  sys.repair(); run(30);
+  check('Altimeter and VSI recover together after the static port clears',
+    Math.abs(sys.ind.altInd - fm.out.altInd) / FT < 25 && Math.abs(sys.ind.vsInd - fm.out.vsInd) < 0.5);
+}
+
+// ---- one shared stall state for the panel light and the aural horn
+{
+  const fm = new FlightModel(stillAir);
+  fm.reset({ alt: 2000, speed: 60 * KT, pitch: 0.05, throttle: 0.08 });
+  const sys = new Systems(fm);
+  let warned = 0, mismatch = 0;
+  for (let i = 0; i < 8 / DT; i++) {
+    fm.ctl.pitch = 1; fm.step(DT); sys.update(DT, clear);
+    if (fm.out.stallWarn > 0.3) warned++;
+    if (sys.ind.stall !== (fm.out.stallWarn > 0.3)) mismatch++;
+  }
+  check('Stall annunciator flag follows the wing stall switch', warned > 100 && mismatch === 0,
+    `warned ${warned} steps, mismatches ${mismatch}`);
+  for (let i = 0; i < 30 / DT; i++) { fm.ctl.pitch = 0; fm.ctl.throttle = 0.7; fm.step(DT); sys.update(DT, clear); }
+  check('Stall flag clears on recovery', !sys.ind.stall && fm.out.stallWarn <= 0.3);
+}
+
+// ---- a restart leaves nothing of the previous flight behind, and restarts do not drift
+{
+  const { fm, sys, run } = flying();
+  run(60);
+  sys.fail('vacuum'); sys.fail('alternator'); sys.fail('pitot'); sys.fail('oil');
+  run(400, { ...clear, oat: -7, lwc: 1 });
+  check('The first flight has accumulated faults and ice', Object.keys(sys.failed).length >= 3 && sys.ice > 0.3);
+  fm.reset({ alt: 1500, speed: 95 * KT, pitch: 0.03, throttle: 0.65 });
+  sys.reset();
+  check('Restart clears faults, ice, traps and the seizure timer',
+    Object.keys(sys.failed).length === 0 && sys.ice === 0 && sys.pitotIce === 0 && sys.carbIce === 0 &&
+    sys.trapPitot === null && sys.trapStatic === null && !sys.seized && !sys.seizeT && sys.oilLeft === 1);
+  check('Restart restores battery, gyro and the warning flags',
+    sys.soc === 1 && sys.volts === 28 && sys.attErr[0] === 0 && sys.attErr[1] === 0 && sys.hdgErr === 0 &&
+    !sys.ind.lowVac && !sys.ind.lowVolts && !sys.ind.tcFlag && !sys.ind.stall && sys.events.length === 0);
+  run(120);
+  check('The second flight stays clean', Object.keys(sys.failed).length === 0 && sys.ice === 0 && !sys.ind.lowVac && !sys.ind.lowVolts);
+}
+{
+  // many restarts in a row: nothing accumulates
+  const fm = new FlightModel(stillAir);
+  const sys = new Systems(fm), ap = new Autopilot(fm);
+  for (let flight = 0; flight < 12; flight++) {
+    fm.reset({ alt: 1500, speed: 95 * KT, pitch: 0.03, throttle: 0.65 });
+    sys.reset(); ap.engage('alt');
+    sys.fail('vacuum'); sys.fail('engine');
+    for (let i = 0; i < 60 / DT; i++) { ap.update(DT); fm.step(DT); sys.update(DT, flight % 2 ? { ...clear, oat: -7, lwc: 1 } : clear); }
+  }
+  fm.reset({ alt: 1500, speed: 95 * KT, pitch: 0.03, throttle: 0.65 });
+  sys.reset();
+  check('Twelve restart cycles carry no state over',
+    Object.keys(sys.failed).length === 0 && sys.ice === 0 && sys.pitotIce === 0 && sys.soc === 1 &&
+    sys.attErr[0] === 0 && sys.attErr[1] === 0 && sys.events.length === 0 && !sys.seizeT);
+}
+
 const pad = (s, n) => String(s).padEnd(n);
 let bad = 0;
 for (const r of rows) { if (!r.ok) bad++; console.log(`${r.ok ? '  ok  ' : ' MISS '}${pad(r.name, 76)}${typeof r.want === 'number' && r.unit !== '' && !isNaN(r.got) && r.want !== 1 ? pad(r.got.toFixed(1), 8) + pad(r.want, 6) : ''}${r.unit}`); }

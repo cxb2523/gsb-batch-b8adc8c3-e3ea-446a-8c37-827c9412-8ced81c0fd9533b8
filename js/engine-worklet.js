@@ -16,7 +16,7 @@ class SVF {
 class FlightSound extends AudioWorkletProcessor {
   constructor() {
     super();
-    this.p = { rpm: 0, load: 0, firing: 0, speed: 0, interior: 1, roll: 0, stall: 0, flap: 0, rain: 0, starter: 0, doppler: 1, turb: 0, distance: 1, scrape: 0 };
+    this.p = { rpm: 0, load: 0, firing: 0, speed: 0, interior: 1, roll: 0, stall: 0, flap: 0, rain: 0, starter: 0, doppler: 1, turb: 0, distance: 1, scrape: 0, rough: 0, cut: 0 };
     this.s = { ...this.p };
     this.port.onmessage = (e) => {
       if (e.data.touch) { this.chirp = Math.min(1, e.data.touch); this.thump = Math.min(1, e.data.touch * 1.2); }
@@ -48,7 +48,11 @@ class FlightSound extends AudioWorkletProcessor {
     const propAmp = Math.pow(rpmN, 2.3) * (0.20 + 0.25 * (1 - s.interior));
     const beta = 0.3 + 1.9 * rpmN * rpmN;
     const engGain = (0.55 + 0.45 * s.load) * (0.5 + 0.5 * Math.min(1, s.rpm / 800));
-    const fire = s.firing > 0.5 ? 0.35 + 0.65 * s.load : 0.10;
+    // a rough engine (iced blades, carb ice, partial power) misses firings and its
+    // note wobbles; a cut engine only windmills. These follow the same fx state the
+    // panel faults set, so the sound and the annunciators can never disagree.
+    const firingNow = s.firing > 0.5 && s.cut < 0.5;
+    const fire = firingNow ? 0.35 + 0.65 * s.load : 0.10;
     const dist = s.distance;
     for (let i = 0; i < n; i++) {
       const rpm = rpm0 + (s.rpm - rpm0) * (i / n);
@@ -58,16 +62,20 @@ class FlightSound extends AudioWorkletProcessor {
       this.crank += (rpm / 60 / sr) * s.doppler;
       if (Math.floor(this.crank * 2) !== before) {
         this.cyl = (this.cyl + 1) & 3;
-        this.exc += this.cylAmp[this.cyl] * fire * (0.9 + 0.2 * Math.random());
+        // a rough engine drops whole firings at random: the stutter a pilot hears
+        const misfire = s.rough > 0 && Math.random() < s.rough * 0.45;
+        this.exc += this.cylAmp[this.cyl] * fire * (misfire ? 0.15 : 0.9 + 0.2 * Math.random());
       }
       if (this.crank > 1024) this.crank -= 1024;
       this.exc *= pulseDecay;
       const e = this.exc;
       const eng = (this.r1.run(e, f1, 0.35) * 0.95 + this.r2.run(e, f2, 0.28) * 0.55 + this.r3.run(e, f3, 0.4) * 0.28) * engGain;
+      // roughness also rides the gain: a slow surge plus a fast buzz on the rough edge
+      const roughMod = 0.42 * (1 - s.rough * (0.35 + 0.25 * Math.sin(this.crank * 0.7) + 0.15 * w1));
       const bp = this.crank * 2 * TWO_PI;
       const prop = Math.sin(bp + beta * Math.sin(bp)) * propAmp * (1 + 0.08 * Math.sin(this.crank * Math.PI));
-      const mech = this.mech.run(w1, fm, 0.9) * 0.035 * rpmN;
-      let core = eng * 0.42 + prop + mech;
+      const mech = this.mech.run(w1, fm, 0.9) * (0.035 * rpmN + 0.05 * s.rough);
+      let core = eng * roughMod + prop + mech;
       // ---- starter
       if (s.starter > 0.02) {
         this.startPh += (240 + rpm * 1.1) / sr;

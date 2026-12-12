@@ -45,15 +45,21 @@ export class Systems {
     this.compass = fm.out.heading || 0; this.compassRate = 0;
     this.tanks = null; this.lastFuel = fm.fuel;
     this.trapPitot = null; this.trapStatic = null;
-    this.oilLeft = 1; this.seized = false; this.badMag = Math.random() < 0.5 ? 1 : 2;
+    this.oilLeft = 1; this.seized = false; this.seizeT = 0; this.badMag = Math.random() < 0.5 ? 1 : 2;
     this.variation = 0;
     this.events = [];
-    this.ind = { ias: 0, altInd: 0, vsInd: 0, pitch: 0, roll: 0, heading: 0, compass: 0, turnRate: 0, slip: 0, suction: 0, volts: 28, amps: 0, oilP: 0, fuelL: 0, fuelR: 0, tcFlag: false, lowVolts: false, lowVac: false };
+    this.ind = { ias: 0, altInd: 0, vsInd: 0, pitch: 0, roll: 0, heading: 0, compass: 0, turnRate: 0, slip: 0, suction: 0, volts: 28, amps: 0, oilP: 0, fuelL: 0, fuelR: 0, tcFlag: false, lowVolts: false, lowVac: false, lowOil: false, stall: false };
     Object.assign(fm.fx, { ice: 0, power: 1, cut: false, rough: 0, starter: true, flapPower: true, flapFrozen: false, trimOffset: 0 });
   }
 
   fail(name) { if (FAILURES[name] && !this.failed[name]) { this.failed[name] = true; this.events.push(name); } }
-  repair() { this.failed = {}; this.oilLeft = 1; this.seized = false; this.fm.fx.trimOffset = 0; this.trapPitot = this.trapStatic = null; }
+  // "Fix everything": clear the injected failures and melt every bit of accumulated
+  // ice so a repaired pitot/static system is not left trapped by last flight's ice.
+  repair() {
+    this.failed = {}; this.oilLeft = 1; this.seized = false; this.seizeT = 0;
+    this.pitotIce = 0; this.carbIce = 0; this.trapPitot = this.trapStatic = null;
+    this.fm.fx.trimOffset = 0;
+  }
   // align the heading gyro with the compass, as a pilot does every quarter of an hour
   syncHeading() { this.hdgErr = wrap(this.compass - (this.fm.out.heading - this.variation)); }
 
@@ -200,5 +206,8 @@ export class Systems {
     ind.fuelL = this.powered ? T[0] : 0; ind.fuelR = this.powered ? T[1] : 0;
     ind.lowVolts = sw.master && this.volts < 25.5; ind.lowVac = this.suction < 3.5; ind.lowOil = !!eng && o.firing && ind.oilP < 20;
     ind.ice = this.ice; ind.avionics = this.powered && sw.avionics;
+    // One stall state for the panel light and the aural horn: the reed switch in
+    // the wing, so it follows the aircraft's real angle of attack, not a iced ASI.
+    ind.stall = o.stallWarn > 0.3;
   }
 }

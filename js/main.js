@@ -478,7 +478,7 @@ function updateHud(dt) {
   if (c.mixture < 0.97) bits.push(`Mix ${Math.round(c.mixture * 100)}`);
   if (c.park) bits.push('<i>Park brake</i>');
   if (ap.on) bits.push(`<i>AP ${String(Math.round(ap.heading / D2R) % 360).padStart(3, '0')}° ${Math.round(ap.alt / FT / 10) * 10} ft</i>`);
-  if (o.stallWarn > 0.3) bits.push('<i>Stall</i>');
+  if (ind.stall) bits.push('<i>Stall</i>');
   if (ap.on && coupler.mode) bits.push(`<i>${[nav.out.ap.lat, nav.out.ap.vert].filter(Boolean).join(' ')}</i>`);
   if (S.def.prop && S.def.prop.governor) bits.push(`Prop ${Math.round(c.prop * 100)}`);
   if (!S.def.engine) bits.push(`Airbrake ${Math.round(c.spoiler * 100)}`);
@@ -630,8 +630,12 @@ function frame(now) {
     sound.setLevel(S.paused ? 0 : 0.9);
     sound.update({
       rpm: o.rpm, load: c.throttle, firing: o.firing ? 1 : 0, speed: o.tas, interior: S.view === 'cockpit' ? 1 : 0,
-      roll: o.onGround ? o.wheelSpeed : 0, stall: S.view === 'cockpit' ? o.stallWarn : 0, flap: o.flapMoving ? 1 : 0,
+      roll: o.onGround ? o.wheelSpeed : 0,
+      // the horn and the panel STALL light read the same boolean from systems.ind
+      stall: S.view === 'cockpit' && systems.ind.stall ? 1 : 0,
+      flap: o.flapMoving ? 1 : 0,
       rain: wet * (S.view === 'cockpit' ? 1 : 0.4), starter: c.starter ? 1 : 0, doppler, distance, turb: Math.min(1, air.sigma / 3), scrape: Math.min(1, o.scrape / 10),
+      rough: Math.min(1, fm.fx.rough || 0), cut: (o.firing ? 0 : 1),
     });
   }
 
