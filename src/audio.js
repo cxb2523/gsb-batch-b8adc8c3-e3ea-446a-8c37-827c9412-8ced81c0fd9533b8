@@ -7,7 +7,7 @@ import { clamp, noise1 } from './draw/rng.js';
 const hz = (n) => 440 * Math.pow(2, (n - 69) / 12);
 
 export class Sound {
-  constructor() { this.ctx = null; this.muted = false; this.t = 0; }
+  constructor() { this.ctx = null; this.muted = false; this.hushed = false; this.t = 0; }
 
   start() {
     if (this.ctx) { if (this.ctx.state !== 'running') this.ctx.resume(); return; }
@@ -16,7 +16,7 @@ export class Sound {
     const ctx = (this.ctx = new AC());
     const out = (this.out = ctx.createGain());
     out.gain.value = 0;
-    out.gain.linearRampToValueAtTime(this.muted ? 0 : 0.9, ctx.currentTime + 2.5);
+    out.gain.linearRampToValueAtTime(this.level(), ctx.currentTime + 2.5);
     const comp = ctx.createDynamicsCompressor();
     comp.threshold.value = -16; comp.ratio.value = 3; comp.attack.value = 0.02; comp.release.value = 0.3;
     out.connect(comp).connect(ctx.destination);
@@ -73,15 +73,23 @@ export class Sound {
     this.pad = []; this.chord = -1; this.nextChord = 0; this.nextNote = ctx.currentTime + 3;
   }
 
+  // where the master gain belongs right now: silent when muted, a murmur while
+  // paused — one place decides, so pause, mute and tab switches cannot disagree
+  level() { return this.muted ? 0 : this.hushed ? 0.12 : 0.9; }
+
   // pause: everything drops to a murmur and comes back on resume
   hush(on) {
     this.hushed = on;
-    if (this.ctx) this.out.gain.setTargetAtTime(this.muted ? 0 : on ? 0.12 : 0.9, this.ctx.currentTime, 0.25);
+    if (this.ctx) this.out.gain.setTargetAtTime(this.level(), this.ctx.currentTime, 0.25);
   }
 
   setMuted(m) {
     this.muted = m;
-    if (this.ctx) this.out.gain.setTargetAtTime(m ? 0 : this.hushed ? 0.12 : 0.9, this.ctx.currentTime, 0.15);
+    if (!this.ctx) return;
+    // unmuting must also wake a context the browser put to sleep (the tab was
+    // hidden while muted): a suspended context stays silent whatever the gain says
+    if (!m && this.ctx.state !== 'running' && !document.hidden) this.ctx.resume();
+    this.out.gain.setTargetAtTime(this.level(), this.ctx.currentTime, 0.15);
   }
 
   burst(type, f0, f1, q, peak, dur, grains = 0) {

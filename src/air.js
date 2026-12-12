@@ -112,12 +112,14 @@ export class Air {
   smear(L, u, v, du, dv, k) {
     const W = L.c.width, H = L.c.height, r = this.sr;
     const x = u * W, y = (1 - v) * H;
-    // only when the touch has moved on: rubbing one spot over and over would
-    // polish the drawing away instead of smearing it
-    const fresh = this.t - (L.lastT ?? -9) > 0.6;
+    // only a touch that has moved on smears: rubbing one spot over and over
+    // would polish the drawing away. "fresh" means the plane is back after
+    // leaving the sheet — mere time parked against it must not count, or a
+    // plane sitting in a cloud slowly rubs a hole in the same place
+    const fresh = L.away !== false;
     const moved = fresh ? 99 : Math.hypot(x - L.lastX, y - L.lastY);
     if (moved < 5) return;
-    L.lastX = x; L.lastY = y; L.lastT = this.t;
+    L.lastX = x; L.lastY = y; L.away = false;
     const c = L.ctx;
     const ang = Math.atan2(dv, du);
     c.save();
@@ -160,9 +162,9 @@ export class Air {
       L.mesh.position.x = L.cx; L.mesh.position.z = L.cz;
       const dx = f.pos.x - L.cx, dy = f.pos.y - L.cy, dz = f.pos.z - L.cz;
       const d = dx * L.nx + dz * L.nz;
-      if (Math.abs(d) > 7) continue;
+      if (Math.abs(d) > 7) { L.away = true; continue; }
       const u = (dx * L.rx + dz * L.rz) / L.w + 0.5, v = dy / L.h + 0.5;
-      if (u < 0.02 || u > 0.98 || v < 0.02 || v > 0.98) continue;
+      if (u < 0.02 || u > 0.98 || v < 0.02 || v > 0.98) { L.away = true; continue; }
       // direction of travel within the sheet, in canvas space (y down)
       let du = f.fwd.x * L.rx + f.fwd.z * L.rz, dv = -f.fwd.y;
       const l = Math.hypot(du, dv);

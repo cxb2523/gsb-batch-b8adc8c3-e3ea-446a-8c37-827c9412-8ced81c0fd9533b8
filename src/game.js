@@ -172,7 +172,7 @@ export async function boot(q, loader, onReady) {
   addEventListener('resize', () => { resize(); if (freeze) frame(0); });
 
   // ---- loop --------------------------------------------------------------------
-  let worldT = parseFloat(q.get('t') || '0'), idleT = 0, frames = 0, acc = 0, fps = 0, lastRustle = 0;
+  let worldT = parseFloat(q.get('t') || '0'), idleT = 0, frames = 0, acc = 0, fps = 0, lastRustle = 0, wasInCloud = false;
   const frame = (rawDt) => {
     // paused: the picture holds and nothing advances, so nothing can jump on return
     const dt = (controls.paused ? 0 : rawDt) * timeScale;
@@ -202,9 +202,13 @@ export async function boot(q, loader, onReady) {
     for (const s of world.spin) s.mesh.rotation.z = worldT * s.speed;
     world.sky.position.set(camera.position.x, 0, camera.position.z);
     air.update(dt, flight, camera);
-    // a rustle as the plane enters cloud
+    // a rustle as the plane enters a cloud, then again at a steady interval
+    // for as long as it stays inside — entering always sounds, even a quick
+    // dip out and back in, and parked in a cloud the rustle keeps murmuring
+    const inCloudNow = air.inCloud > 0.3;
     let rustle = 0;
-    if (air.inCloud > 0.3 && worldT - lastRustle > 0.5) { rustle = 0.7; lastRustle = worldT; }
+    if (inCloudNow && dt > 0 && (!wasInCloud || worldT - lastRustle > 0.55)) { rustle = 0.7; lastRustle = worldT; }
+    wasInCloud = inCloudNow;
     if (dt > 0) sound.update(dt, flight, { inCloud: air.inCloud, rustle });
     flight.events.length = 0;
     if (!hudGone && controls.started && (controls.touched >= 4 || worldT > 40)) { hudGone = true; setTimeout(() => hud.classList.remove('on'), 2500); }
@@ -231,7 +235,9 @@ export async function boot(q, loader, onReady) {
     // nothing renders while the tab is hidden
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) { renderer.setAnimationLoop(null); sound.ctx?.suspend(); }
-      else { timer.reset(); renderer.setAnimationLoop(tick); if (sound.ctx && !sound.muted) sound.ctx.resume(); }
+      // wake the context even while muted: the gain sits at 0 either way, and a
+      // context left asleep stays silent forever once the user unmutes
+      else { timer.reset(); renderer.setAnimationLoop(tick); sound.ctx?.resume(); }
     });
   }
   loader?.set(1);
