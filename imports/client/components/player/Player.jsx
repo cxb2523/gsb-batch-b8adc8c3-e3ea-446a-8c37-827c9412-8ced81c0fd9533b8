@@ -1,18 +1,14 @@
-import { withTracker } from 'meteor/react-meteor-data';
-import { Meteor } from 'meteor/meteor'
-
 import React from 'react';
-
-import Tone from 'tone';
-import teoria from 'teoria'
-import _ from 'lodash'
 
 import styled from 'styled-components';
 
-import { updateSound, removeSound } from './sounds';
-import { soundsWatcher } from './soundsWatcher';
-import { observeTones } from './tones';
+import { soundEngine } from './engine';
+import { startSoundSync } from './soundSync';
 
+// Player no longer diffs props itself: the global soundSync reconciles the
+// whole Sounds collection with the identity-owned engine. This component only
+// ensures the sync is running on the editor route and surfaces the latest
+// code evaluation error in the original status line.
 export default class Player extends React.Component {
 
   constructor(props){
@@ -20,45 +16,32 @@ export default class Player extends React.Component {
     this.state = {
       codeErrors: false
     }
+    this.unsubscribe = null
   }
 
   componentDidMount () {
-    // clean all the meteor collection replication of the window.tones object
-    Meteor.call('tones.removeAll')
+    // Idempotent: client/main.jsx already starts it at boot; this covers any
+    // entry that mounts Player directly.
+    startSoundSync()
 
-    Tone.Transport.start('+0.1')
-    Tone.Transport.loopEnd = '2m'
-    Tone.Transport.loop = true
-    window.Tone = Tone
-
-    Tone.context.latencyHint = "interactive"
-
-    observeTones()
-  }
-
-  // initializeSounds
-  componentWillReceiveProps(nextProps) {
-    let a =[this.props.sounds, nextProps.sounds]
-
-    soundsWatcher({
-      array1: nextProps.sounds,
-      array2: this.props.sounds,
-      added: s => {
-        updateSound(s)
-      },
-      updated: (s, p) => {
-        let result = updateSound(s)
-        result.status === 'err' ? this.setState({codeErrors: result.body}) : this.setState({codeErrors: false})
-      },
-      deleted: s => {
-        removeSound(s)
-      },
-      nothing: (s, p) => console.log('nothing', p)
+    this.unsubscribe = soundEngine.subscribe(event => {
+      if (!event) return
+      if (event.type === 'error') {
+        this.setState({ codeErrors: event.message || true })
+      } else if (event.type === 'applied') {
+        this.setState({ codeErrors: false })
+      }
     })
   }
 
   componentWillUnmount () {
-    Tone.Transport.stop()
+    if (this.unsubscribe) {
+      this.unsubscribe()
+      this.unsubscribe = null
+    }
+    // Intentionally do NOT stop Tone.Transport or the sound sync here: the
+    // audio graph is application-global and must survive route changes so the
+    // mixer route keeps controlling the same sounding voices.
   }
 
 	render() {

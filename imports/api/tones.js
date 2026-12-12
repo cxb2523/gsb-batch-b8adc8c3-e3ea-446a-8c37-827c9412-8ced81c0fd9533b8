@@ -1,5 +1,6 @@
 import { Meteor } from 'meteor/meteor';
 import { Mongo } from 'meteor/mongo';
+import { check } from 'meteor/check';
 
 import {each} from 'lodash';
 
@@ -14,7 +15,18 @@ Meteor.methods({
     Tones.insert(tone);
   },
 
+  // Replace the (at most one) mirrored tone document for a sound identity.
+  // The client mirror sends plain serializable channel snapshots.
+  'tones.replaceForSound'(tone) {
+    check(tone, Object);
+    check(tone.soundId, String);
+
+    Tones.remove({ soundId: tone.soundId });
+    return Tones.insert(tone);
+  },
+
   'tones.removeFromSoundId'(soundId) {
+    check(soundId, String);
     Tones.remove({soundId: soundId});
   },
 

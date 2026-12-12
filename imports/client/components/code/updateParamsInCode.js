@@ -1,33 +1,53 @@
 import { Meteor } from 'meteor/meteor'
-import { intersection, filter, each, isNumber } from 'lodash'
 
 import { Tones } from '/imports/api/tones';
-Meteor.subscribe('tones');
-
 import { Sounds } from '/imports/api/sounds';
+
+import { soundEngine } from '../player/engine';
+import { rewriteParamInits } from './paramCodeRewriter';
+
+Meteor.subscribe('tones');
 Meteor.subscribe('sounds');
 
-// Function that take the code that generate a tone and inject into the o/options array
-// the current tone value of the parameter
+// Persist a map of paramName -> currentValue into the sound's code init slots
+// and ask the server to save it. The reactive code update then re-evaluates the
+// same sound identity and the engine restores these values from the rewritten
+// init slots (and/or its session value memory), so user tweaks never snap
+// back to the initial tuple value.
+export let saveParamsToCode = (soundId, valuesByName) => {
+  let sound;
+  try {
+    sound = Sounds.findOne(soundId)
+  } catch (e) {
+    sound = null
+  }
+  if (!sound) {
+    console.warn('saveParamsToCode: sound not found', soundId)
+    return null
+  }
+
+  let newCode = rewriteParamInits(sound.code, valuesByName || {})
+
+  if (newCode !== sound.code) {
+    Meteor.call('sounds.updateCode', soundId, newCode)
+  }
+  return newCode
+}
+
+// Compatibility wrapper for the previous MixTable signature
+// (soundId, toneId). Values are read from the live engine (authoritative),
+// not from a serialized Mongo tone document.
 export let updateParamsInCode = (soundId, toneId) => {
   console.log(soundId, toneId)
 
-  let sound = Sounds.findOne(soundId)
-  let tone = Tones.findOne(toneId)
-
-  let values = tone.options.vars.map(v => `${v[0]} - ${v[1][v[0]]} - ${ v[1].persistedValue ? v[1].persistedValue : ''}`)
-  console.log(values)
-
-  let newCode = sound.code
-  each(tone.options.vars, v => {
-    let regString = `\\[(\\'|\\")${v[0]}(\\'|\\")\\,(.+)\\,(.+)\\,(.+)\\,(.+)(\\,(.+))*\\]`
-    let regex = new RegExp(regString,"gi")
-
-    let nameProp = v[0]
-    let newValue = isNumber(v[1].persistedValue) ? v[1].persistedValue : v[1][nameProp]
-
-    // newCode = newCode.replace(regex, `['${v[0]}'$3, ${newValue}]`)
-    newCode = newCode.replace(regex, `['${v[0]}',$3,$4,$5,${newValue}]`)
-  })
-  Meteor.call('sounds.updateCode', soundId, newCode)
+  const channel = soundEngine.getChannels().find(c => c.soundId === soundId)
+  const values = {}
+  if (channel) {
+    channel.vars.forEach(variable => {
+      values[variable.name] = variable.value
+    })
+  }
+  return saveParamsToCode(soundId, values)
 }
+
+export { rewriteParamInit, rewriteParamInits } from './paramCodeRewriter';

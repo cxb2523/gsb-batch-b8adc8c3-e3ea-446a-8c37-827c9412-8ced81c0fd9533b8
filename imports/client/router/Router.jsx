@@ -1,4 +1,4 @@
-import {Route, Switch, IndexRoute } from 'react-router-dom'
+import {Route, Switch} from 'react-router-dom'
 import React from 'react';
 
 import MainScreen from '/imports/client/components/screens/Main';

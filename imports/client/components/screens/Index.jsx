@@ -1,6 +1,5 @@
 import React from 'react';
-import styled from 'styled-components';
-import { Router, Route, IndexRoute, Link, hashHistory } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 
 export default class IndexScreen extends React.Component {
   constructor(props){

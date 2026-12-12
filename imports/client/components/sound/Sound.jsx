@@ -1,5 +1,4 @@
 import { Meteor } from 'meteor/meteor'
-import Songs from '/imports/api/songs'
 
 import React from 'react';
 import styled from 'styled-components';
@@ -7,6 +6,7 @@ import styled from 'styled-components';
 import Icon from '../utils/Icon'
 
 import {filter} from 'lodash';
+import { toggleSoundMute } from './toggleMuteQueue';
 
 export default class Sound extends React.Component {
 
@@ -16,7 +16,7 @@ export default class Sound extends React.Component {
 
   removeThatSound = () => Meteor.call('sounds.remove', this.props.sound._id);
   selectThatSound = () => Meteor.call('sounds.select', this.props.sound._id);
-  toggleThatSound = () => Meteor.call('sounds.toggleMute', this.props.sound._id);
+  toggleThatSound = () => toggleSoundMute(this.props.sound._id);
   cloneThatSound = () => Meteor.call('sounds.clone', this.props.sound._id);
 
   addToSong = () => Meteor.call('songs.addSound', this.props.sound._id);

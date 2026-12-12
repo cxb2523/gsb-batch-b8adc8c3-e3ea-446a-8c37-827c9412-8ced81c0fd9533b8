@@ -1,35 +1,16 @@
-import { withTracker } from 'meteor/react-meteor-data';
-import { Tones } from '/imports/api/tones.js';
-
-import Tone from 'tone';
 import React from 'react';
-
-import {each} from 'lodash';
-import styled from 'styled-components';
 
 import MixTable from '../mixer/MixTable';
 
-
+// The mixer screen renders the engine-backed MixTable, which itself subscribes
+// to the sound engine. The global soundSync (started from client/main.jsx)
+// keeps the Sounds collection reconciled regardless of the current route.
 class MixerScreen extends React.Component {
-  constructor(props){
-    super(props)
-  }
-
 	render() {
 		return (
-      <MixTable tones={this.props.tones} />
+      <MixTable />
     )
   }
 }
 
-
-//
-// DATA CONTAINER (METEOR)
-//
-
-export default withTracker(props => {
-  Meteor.subscribe('tones');
-  return {
-    tones: Tones.find({}, { sort: { createdAt: -1 } }).fetch(),
-  };
-})(MixerScreen);
+export default MixerScreen;

@@ -4,7 +4,6 @@ import { Sounds } from '/imports/api/sounds.js';
 import { Songs } from '/imports/api/songs.js';
 
 import React from 'react';
-import { find, times, random } from 'lodash';
 
 import AddSound from '../sound/AddSound.jsx';
 import Sound from '../sound/Sound.jsx';
@@ -23,32 +22,26 @@ import * as css from '/imports/client/components/css/styles.js'
 
 export class MainScreen extends React.Component {
 
-  constructor(props){
-    super(props)
-    this.state = {
-      songSounds: [],
-      selectedSong: false,
-      tones: []
-    }
-  }
-
-  componentWillUpdate(nextProps, nextState) {
-    // get the selected song and its related sounds
-    let selectedSong = find(nextProps.songs, {selected: true})
-    let songSounds = times(selectedSong.sounds.length, id => Sounds.findOne(selectedSong.sounds[id]))
-
-    nextState.songSounds = songSounds
-    nextState.selectedSong = selectedSong
+  // Resolve the sounds belonging to the selected song from the reactive
+  // props. Returns [] when no song exists/selected instead of throwing.
+  getSongSounds() {
+    const selectedSong = this.props.songs.find(song => song.selected)
+    if (!selectedSong || !Array.isArray(selectedSong.sounds)) return []
+    const byId = {}
+    this.props.sounds.forEach(sound => { byId[sound._id] = sound })
+    return selectedSong.sounds.map(id => byId[id]).filter(Boolean)
   }
 
 	render() {
+    const songSounds = this.getSongSounds()
+
 		return (
       <div className="MainsScreen">
         <css.Panel w={23}>
           <Bpm />
           <p> SOUNDS SONG </p>
           <ul>
-            {this.state.songSounds.map(sound => {
+            {songSounds.map(sound => {
                 return <Sound key={`${sound._id}-songSound`} sound={sound} type="songSound"/>
               }
             )}
@@ -67,7 +60,7 @@ export class MainScreen extends React.Component {
           <Editor
             sound={this.props.selectedSound} />
 
-          <Player sounds={this.state.songSounds} />
+          <Player />
         </css.Panel>
 
         <css.Panel w={23}>
