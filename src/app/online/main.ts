@@ -28,6 +28,7 @@ import { Peer } from '../../net/Peer';
 import { Outbox, decodePacket, encodeHash, encodeSay, INPUT, HASH, SAY } from '../../net/packet';
 import { Relay } from '../../hal/net/Relay';
 import { SoundOutput } from '../../hal/audio/SoundOutput';
+import { drainSoundCalls } from '../../engine/sound/drain';
 import { startHero } from '../landing/hero';
 import { startClock } from './clock';
 import type { NetTransport } from '../../net/transport';
@@ -406,12 +407,8 @@ function runLeg(wire: NetTransport, files: RaceFiles, deal: Deal, mine: number, 
       const packet = outbox.packet(gen);
       if (packet) wire.send(packet);
       if (sound) {
-        // The ah=5, ah=8 and ah=0a calls the race made, exactly as the single player page drains them.
-        for (const { fn, arg } of r.sounds) {
-          if (fn === 8) { sound.play(arg, true); continue; }
-          if (fn === 0x0A && sound.isPlaying(arg)) continue;
-          sound.play(arg);
-        }
+        // The ah=5/6/7/8/0a calls the race made, drained exactly as the single player page does.
+        drainSoundCalls(sound, r.sounds);
         r.sounds.length = 0;
         sound.pump();
       }

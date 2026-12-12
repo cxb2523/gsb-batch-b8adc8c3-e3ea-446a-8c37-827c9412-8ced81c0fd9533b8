@@ -7,6 +7,9 @@ import { DataSegment, NotImplementedYet, mulfix, s16, s8 } from './memory';
 import { DOS_VIEWPORT, type Viewport } from './viewport';
 import { swoop, targetOf } from './camera';
 import type { SoundPort } from './sound/port';
+import type { SoundCall } from './sound/drain';
+
+export type { SoundCall } from './sound/drain';
 
 export const CARS = [0, 0x164, 0x2C8, 0x42C] as const;
 
@@ -118,8 +121,6 @@ export function pollInput(d: DataSegment, ai?: (bx: number) => number, dev?: Ana
   if (d.r16(0x1080) === 0) d.w8(0x108B, d.r8(0x137B) | d.r8(0x14DF));
   else d.w8(0x108B, d.r8(d.r16(0x1080)));
 }
-
-export interface SoundCall { fn: number; arg: number; }
 
 export class Race {
   readonly sounds: SoundCall[] = [];

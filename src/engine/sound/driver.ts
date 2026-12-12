@@ -184,6 +184,15 @@ export class SoundDriver {
     if (this.byte(CURRENT_SONG) !== song) this.data[REQUESTED_SONG] = song & 0xFF;
   }
 
+  /**
+   * Like {@link setSong} but always latches the request, even when the driver already reports this
+   * song as current or a previous request is still pending. The Web Audio output uses this for every
+   * user-facing switch so a rapid 1 -> 2 -> 1 burst ends on the latest choice instead of being coalesced
+   * away by the faithful "don't restart the current song" guard. The next tick still does the real
+   * stop-and-start, from the first track sequence byte.
+   */
+  requestSong(song: number): void { this.data[REQUESTED_SONG] = song & 0xFF; }
+
   /** fn 08f1 (ah=9): zero when that song is the one playing. */
   songPlaying(song: number): boolean { return this.byte(CURRENT_SONG) === song; }
 

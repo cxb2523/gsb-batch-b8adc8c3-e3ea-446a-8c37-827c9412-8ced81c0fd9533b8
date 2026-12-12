@@ -15,6 +15,7 @@ import { DataSegment } from '../../engine/memory';
 import { Keyboard } from '../../engine/keyboard';
 import { FrontEnd, newArena, loadFrontEndBanks } from '../../engine/frontend';
 import { SoundOutput } from '../../hal/audio/SoundOutput';
+import { drainSoundCalls } from '../../engine/sound/drain';
 import { frontEnd, chooseOpponents, championshipBoard, verdict, elimination, champion, preRaceCard,
   timerTick, pollInput, applyOptionsInputs, type Request, type Task } from '../../engine/menus';
 import { Championship } from '../../engine/sequence';
@@ -201,8 +202,18 @@ async function main(): Promise<void> {
   // of the cycle rather than offered as silence; the original always shows all three.
   fe.soundDevices = sound ? [0, 1] : [0];
   fe.soundDevice = (device: number): void => {
-    if (device === 1 && sound) fe.sound = sound; else { sound?.stopAll(); delete fe.sound; }
+    if (!sound) return;
+    if (device === 1) {
+      fe.sound = sound;
+      sound.start();                                  // a closed graph is rebuilt, the wanted song restarts
+    } else {
+      delete fe.sound;
+      sound.stop();                                   // release sources/gain/context, not just the driver flags
+    }
   };
+  // A gesture may unlock/resume audio only while this output is the active sound device: after F3 picks
+  // NONE the graph is gone and later key presses must not recreate it behind the options screen's back.
+  const wakeSound = (): void => { if (sound && fe.sound === sound) sound.start(); };
 
   // F8 on GAME OPTIONS: the one line on that screen the original has not got. It steps through the same
   // sizes the picker above the canvas offers and is remembered the same way; SETTINGS.DAT knows nothing
@@ -253,7 +264,7 @@ async function main(): Promise<void> {
   // *released*, so the keyup is the one that has to be ignored. The next press does the game's Esc.
   let swallowEscapeUp = false;
   window.addEventListener('keydown', e => {
-    sound?.start();
+    wakeSound();
     if (e.code === 'Escape' && escapeLeftFullscreen()) { swallowEscapeUp = true; return; }
     const s = scancode(e.code);
     if (s === undefined) return;
@@ -261,7 +272,7 @@ async function main(): Promise<void> {
     e.preventDefault();
   });
   window.addEventListener('pointerdown', () => {
-    sound?.start();
+    wakeSound();
     intro?.click();
     // the mouse only works recentred, which in a browser means the pointer lock
     const wantsMouse = [0x2658, 0x265A, 0x265C, 0x265E].some(o => ds.r16(o) === 3);
@@ -422,6 +433,8 @@ async function main(): Promise<void> {
         ds.w8(0x26D0, blink & 0x1F); ds.w8(0x26CF, (blink >> 5) & 1);
         ds.add16(0x261F, 1);
         if (!race!.pauseStep()) { ds.w8(0x107E, 0); break; }
+        if (sound) drainSoundCalls(sound, race!.sounds);   // the stage 1->2 transition queues ah=6
+        race!.sounds.length = 0;
         pausedFrame();
       }
       return 'running';
@@ -434,7 +447,13 @@ async function main(): Promise<void> {
           const blink = Math.floor(ticks);
           ds.w8(0x26D0, blink & 0x1F); ds.w8(0x26CF, (blink >> 5) & 1);
           race!.stepPhysics(ds.r8(0x107D), ds.r8(0x107C));
-          if (race!.paused) { pausedFrame(); return 'running'; }   // fn 35f0: the page drives the pause
+          if (race!.paused) {
+            // fn35f0 recorded the pause's ah=6 in this same step; deliver it now instead of leaving
+            // it in the queue until the next running frame (which the pause loop never reaches).
+            if (sound) drainSoundCalls(sound, race!.sounds);
+            race!.sounds.length = 0;
+            pausedFrame(); return 'running';   // fn 35f0: the page drives the pause
+          }
           if (race!.over) {
             race = undefined; renderer = undefined;
             sound?.stopAll();                          // fn 3104: silence at the end of a race
@@ -445,13 +464,7 @@ async function main(): Promise<void> {
           }
           if (race!.rendersThisStep) frame = renderer!.render(() => race!.renderSideEffects());
           race!.stepPost(); steps++;
-          if (sound) {                                 // the ah=5, ah=8 and ah=0a calls the race made
-            for (const { fn, arg } of race!.sounds) {
-              if (fn === 8) { sound.play(arg, true); continue; }
-              if (fn === 0x0A && sound.isPlaying(arg)) continue;
-              sound.play(arg);
-            }
-          }
+          if (sound) drainSoundCalls(sound, race!.sounds);   // ah=5/6/7/8/0a the race made this step
           race!.sounds.length = 0;
         }
       }
@@ -478,7 +491,13 @@ async function main(): Promise<void> {
   const tick = (now: number): void => {
     if (stopped) return;
     ds.w16(0x2625, BrowserDevices.joystickCount());    // fn 3a12, kept up to date as pads come and go
-    sound?.pump();
+    if (sound && fe.sound === sound && sound.running) {
+      // The race owns the pause state machine: hold the audio stream with it so the Paused! screen
+      // freezes the beat instead of letting the audio clock run through the pause and drift on resume.
+      // The `fe.sound === sound` gate keeps F3-NONE's disposed graph from being rebuilt by this loop.
+      if (race?.paused) sound.pause(); else sound.resume();
+      sound.pump();
+    }
     if (intro) {                                       // SM.EXE, one frame per vertical retrace
       acc += Math.min(0.1, (now - last) / 1000); last = now;
       while (acc >= TICK) { acc -= TICK; if (!intro.step()) { intro = undefined; break; } }
