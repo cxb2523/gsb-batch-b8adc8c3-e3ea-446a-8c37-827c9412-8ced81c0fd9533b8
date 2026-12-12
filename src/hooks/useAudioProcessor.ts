@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { SSTVDecoder, DecoderStats } from '@/lib/sstv/decoder';
-import { SSTV_MODES } from '@/lib/sstv/constants';
+import { SSTVDecoder, DecoderStats, DecoderState } from '@/lib/sstv/decoder';
+import { SSTV_MODES, SAMPLE_RATE } from '@/lib/sstv/constants';
 
 export type SSTVMode = keyof typeof SSTV_MODES;
 
@@ -22,11 +22,18 @@ export function useAudioProcessor(mode: SSTVMode = 'ROBOT36') {
   const audioContextRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const sourceNodeRef = useRef<MediaStreamAudioSourceNode | null>(null);
+  const silentGainRef = useRef<GainNode | null>(null);
   const decoderRef = useRef<SSTVDecoder | null>(null);
   const animationFrameRef = useRef<number | null>(null);
   const processorNodeRef = useRef<ScriptProcessorNode | null>(null);
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const audioChunksRef = useRef<Float32Array[]>([]);
+  // Sample rate of the current (or most recent) audio context. Kept after
+  // stop so a mode switch while stopped can still rebuild the decoder.
+  const sampleRateRef = useRef<number | null>(null);
+  // Always-current mode, read by async code (startRecording, audio callbacks)
+  const modeRef = useRef<SSTVMode>(mode);
+  // Guards against overlapping startRecording() calls (e.g. double clicks)
+  const startingRef = useRef(false);
 
   // Check browser support on mount
   useEffect(() => {
@@ -45,9 +52,87 @@ export function useAudioProcessor(mode: SSTVMode = 'ROBOT36') {
     checkSupport();
   }, []);
 
-  // Decoder will be initialized when we start recording and know the sample rate
+  /**
+   * Release every audio resource acquired by startRecording.
+   * Idempotent — safe to call multiple times and from error paths, so
+   * repeated start/stop cycles never accumulate nodes, streams or contexts.
+   */
+  const releaseAudioResources = () => {
+    // Detach the audio callback first so no further samples are processed
+    if (processorNodeRef.current) {
+      processorNodeRef.current.onaudioprocess = null;
+      processorNodeRef.current.disconnect();
+      processorNodeRef.current = null;
+    }
+
+    if (animationFrameRef.current !== null) {
+      cancelAnimationFrame(animationFrameRef.current);
+      animationFrameRef.current = null;
+    }
+
+    if (sourceNodeRef.current) {
+      sourceNodeRef.current.disconnect();
+      sourceNodeRef.current = null;
+    }
+
+    if (silentGainRef.current) {
+      silentGainRef.current.disconnect();
+      silentGainRef.current = null;
+    }
+
+    if (analyserRef.current) {
+      analyserRef.current.disconnect();
+      analyserRef.current = null;
+    }
+
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach(track => track.stop());
+      streamRef.current = null;
+    }
+
+    if (audioContextRef.current) {
+      audioContextRef.current.close().catch(() => {});
+      audioContextRef.current = null;
+    }
+  };
+
+  /**
+   * Mode switch: atomically swap the decoder for one configured with the new
+   * mode. The new decoder starts with a blank image buffer sized to the new
+   * mode, line counter at 0 and totals matching the new mode, so no line from
+   * the old mode can ever be written into the new image. If a session is
+   * running it keeps running — the next audio callback picks up the new
+   * decoder (the swap happens between callbacks on the main thread).
+   */
+  useEffect(() => {
+    if (modeRef.current === mode) return;
+    modeRef.current = mode;
+
+    const oldDecoder = decoderRef.current;
+    if (!oldDecoder) return; // never started — next startRecording uses modeRef
+
+    const wasDecoding = oldDecoder.getStats().state === DecoderState.DECODING_IMAGE;
+    oldDecoder.stop();
+
+    const decoder = new SSTVDecoder(sampleRateRef.current ?? SAMPLE_RATE, mode);
+    decoderRef.current = decoder;
+    if (wasDecoding) {
+      decoder.start();
+    }
+
+    // Publish fresh stats immediately so line counter / total lines / progress
+    // reflect the new mode from the very next render
+    setState(prev => ({ ...prev, stats: decoder.getStats() }));
+  }, [mode]);
 
   const startRecording = async () => {
+    // Prevent overlapping starts — a second concurrent start would leak the
+    // first stream/AudioContext
+    if (startingRef.current || audioContextRef.current || streamRef.current) {
+      return;
+    }
+    startingRef.current = true;
+
     try {
       // Check support at call time, not from state
       const hasAudioContext = typeof window !== 'undefined' && 'AudioContext' in window;
@@ -75,11 +160,13 @@ export function useAudioProcessor(mode: SSTVMode = 'ROBOT36') {
       // Firefox requires AudioContext and MediaStream to have the same sample rate
       const audioContext = new AudioContext();
       audioContextRef.current = audioContext;
+      sampleRateRef.current = audioContext.sampleRate;
 
       console.log(`AudioContext created with sample rate: ${audioContext.sampleRate} Hz`);
 
       // Create audio source from microphone
       const source = audioContext.createMediaStreamSource(stream);
+      sourceNodeRef.current = source;
 
       // Create analyser for visualization
       const analyser = audioContext.createAnalyser();
@@ -88,6 +175,14 @@ export function useAudioProcessor(mode: SSTVMode = 'ROBOT36') {
 
       // Connect source to analyser
       source.connect(analyser);
+
+      // Create a fresh decoder for the current mode BEFORE wiring any audio
+      // callback, so no callback can ever observe a missing decoder. A fresh
+      // decoder guarantees the new session starts from a clean image buffer
+      // and line 1 — nothing from a previous session carries over.
+      const decoder = new SSTVDecoder(audioContext.sampleRate, modeRef.current);
+      decoderRef.current = decoder;
+      decoder.start();
 
       // Try to use ScriptProcessorNode (deprecated but still works in some browsers)
       // If it fails or is not available, we'll fall back to polling via requestAnimationFrame
@@ -99,17 +194,20 @@ export function useAudioProcessor(mode: SSTVMode = 'ROBOT36') {
           processorNodeRef.current = processor;
 
           processor.onaudioprocess = (event) => {
+            // Snapshot the decoder once per callback: a mode switch swaps the
+            // reference between callbacks, never in the middle of one
+            const activeDecoder = decoderRef.current;
+            if (!activeDecoder) return;
+
             const inputData = event.inputBuffer.getChannelData(0);
 
             // Process audio with SSTV decoder
-            if (decoderRef.current) {
-              decoderRef.current.processSamples(inputData);
+            activeDecoder.processSamples(inputData);
 
-              // Update stats with SNR
-              const stats = decoderRef.current.getStats();
-              const snr = calculateSNR();
-              setState(prev => ({ ...prev, stats: { ...stats, snr } }));
-            }
+            // Update stats with SNR
+            const stats = activeDecoder.getStats();
+            const snr = calculateSNR();
+            setState(prev => ({ ...prev, stats: { ...stats, snr } }));
           };
 
           analyser.connect(processor);
@@ -126,24 +224,27 @@ export function useAudioProcessor(mode: SSTVMode = 'ROBOT36') {
         // Create a silent destination to keep the graph active
         const silentGain = audioContext.createGain();
         silentGain.gain.value = 0.001; // Very quiet so we can monitor but not hear it
+        silentGainRef.current = silentGain;
         analyser.connect(silentGain);
         silentGain.connect(audioContext.destination);
 
         // Poll analyser for time domain data
         const pollAudio = () => {
-          if (!analyserRef.current || !decoderRef.current) {
+          const activeAnalyser = analyserRef.current;
+          const activeDecoder = decoderRef.current;
+          if (!activeAnalyser || !activeDecoder) {
             return;
           }
 
-          const bufferLength = analyser.fftSize;
+          const bufferLength = activeAnalyser.fftSize;
           const dataArray = new Float32Array(bufferLength);
-          analyser.getFloatTimeDomainData(dataArray);
+          activeAnalyser.getFloatTimeDomainData(dataArray);
 
           // Process audio with SSTV decoder
-          decoderRef.current.processSamples(dataArray);
+          activeDecoder.processSamples(dataArray);
 
           // Update stats with SNR
-          const stats = decoderRef.current.getStats();
+          const stats = activeDecoder.getStats();
           const snr = calculateSNR();
           setState(prev => ({ ...prev, stats: { ...stats, snr } }));
 
@@ -155,57 +256,37 @@ export function useAudioProcessor(mode: SSTVMode = 'ROBOT36') {
         animationFrameRef.current = requestAnimationFrame(pollAudio);
       }
 
-      // Initialize and start decoder with the actual sample rate and selected mode
-      decoderRef.current = new SSTVDecoder(audioContext.sampleRate, mode);
-      decoderRef.current.start();
-
       setState(prev => ({
         ...prev,
         isRecording: true,
         error: null,
+        // Fresh stats so total lines / progress match the current mode immediately
+        stats: decoder.getStats(),
       }));
 
     } catch (err) {
+      // Release anything that was partially set up so nothing leaks
+      releaseAudioResources();
+      if (decoderRef.current) {
+        decoderRef.current.stop();
+      }
       const error = err instanceof Error ? err.message : 'Failed to access microphone';
       setState(prev => ({
         ...prev,
         error,
         isRecording: false,
       }));
+    } finally {
+      startingRef.current = false;
     }
   };
 
   const stopRecording = () => {
-    // Stop all tracks
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach(track => track.stop());
-      streamRef.current = null;
-    }
+    // Release all audio resources (stream, context, nodes, callbacks)
+    releaseAudioResources();
 
-    // Disconnect audio nodes
-    if (processorNodeRef.current) {
-      processorNodeRef.current.disconnect();
-      processorNodeRef.current = null;
-    }
-
-    if (analyserRef.current) {
-      analyserRef.current.disconnect();
-      analyserRef.current = null;
-    }
-
-    // Close audio context
-    if (audioContextRef.current) {
-      audioContextRef.current.close();
-      audioContextRef.current = null;
-    }
-
-    // Cancel animation frame
-    if (animationFrameRef.current) {
-      cancelAnimationFrame(animationFrameRef.current);
-      animationFrameRef.current = null;
-    }
-
-    // Stop decoder but keep the stats so the image persists
+    // Stop decoding but KEEP the decoder and stats so the decoded image
+    // remains visible and can be saved
     if (decoderRef.current) {
       decoderRef.current.stop();
     }
@@ -218,17 +299,23 @@ export function useAudioProcessor(mode: SSTVMode = 'ROBOT36') {
   };
 
   const resetDecoder = () => {
-    if (decoderRef.current) {
-      decoderRef.current.reset();
-      if (state.isRecording) {
-        decoderRef.current.start();
-      }
-      // Clear stats when explicitly resetting
-      setState(prev => ({
-        ...prev,
-        stats: null,
-      }));
+    const decoder = decoderRef.current;
+    if (!decoder) {
+      setState(prev => ({ ...prev, stats: null }));
+      return;
     }
+
+    decoder.reset();
+    if (state.isRecording) {
+      decoder.start();
+    }
+
+    setState(prev => ({
+      ...prev,
+      // When recording, publish fresh stats so the UI shows line 1 of the
+      // current mode right away; otherwise clear the stats panel
+      stats: state.isRecording ? decoder.getStats() : null,
+    }));
   };
 
   const getImageData = (): Uint8ClampedArray | null => {
@@ -330,6 +417,7 @@ export function useAudioProcessor(mode: SSTVMode = 'ROBOT36') {
     return () => {
       stopRecording();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   return {

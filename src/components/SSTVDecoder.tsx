@@ -29,10 +29,11 @@ export default function SSTVDecoder({ selectedMode, onModeChange }: SSTVDecoderP
   } = useAudioProcessor(selectedMode);
 
   const handleModeChange = (newMode: SSTVMode) => {
-    // Stop recording if active
-    if (state.isRecording) {
-      stopRecording();
-    }
+    if (newMode === selectedMode) return;
+    // The audio session keeps running: the hook swaps in a fresh decoder for
+    // the new mode (blank image, line counter restarted). Just drop the
+    // visualization history so nothing from the old mode carries over.
+    waveformHistoryRef.current = [];
     onModeChange(newMode);
   };
 
@@ -310,11 +311,24 @@ export default function SSTVDecoder({ selectedMode, onModeChange }: SSTVDecoderP
     ctx.imageSmoothingEnabled = false;
     offscreenCtx.imageSmoothingEnabled = false;
 
-    // Clear both canvases initially
+    // Clear the main canvas so a new session or mode always starts from a
+    // clean frame — no residue from the previous mode's dimensions
     ctx.fillStyle = 'black';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     offscreenCtx.fillStyle = 'black';
     offscreenCtx.fillRect(0, 0, offscreenCanvas.width, offscreenCanvas.height);
+
+    // Clear the analysis canvases too (spectrogram waterfall etc. would
+    // otherwise keep scrolling old-mode content into the new session)
+    for (const ref of [spectrumCanvasRef, spectrogramCanvasRef, waveformCanvasRef]) {
+      const analysisCanvas = ref.current;
+      if (!analysisCanvas) continue;
+      const analysisCtx = analysisCanvas.getContext('2d');
+      if (analysisCtx) {
+        analysisCtx.fillStyle = 'rgb(10, 10, 10)';
+        analysisCtx.fillRect(0, 0, analysisCanvas.width, analysisCanvas.height);
+      }
+    }
 
     let lastRenderedLine = -1;
 
@@ -382,7 +396,7 @@ export default function SSTVDecoder({ selectedMode, onModeChange }: SSTVDecoderP
         cancelAnimationFrame(animationFrameRef.current);
       }
     };
-  }, [state.isRecording, state.stats?.currentLine, getImageData, getDimensions, drawSpectrum, drawSpectrogram, drawWaveform, getAnalyser]);
+  }, [state.isRecording, state.stats?.currentLine, selectedMode, getImageData, getDimensions, drawSpectrum, drawSpectrogram, drawWaveform, getAnalyser]);
 
   const handleStart = async () => {
     await startRecording();
@@ -409,7 +423,7 @@ export default function SSTVDecoder({ selectedMode, onModeChange }: SSTVDecoderP
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, -5);
-      link.download = `sstv-decode-robot36-${timestamp}.png`;
+      link.download = `sstv-decode-${selectedMode.toLowerCase()}-${timestamp}.png`;
       link.href = url;
       link.click();
 
@@ -436,7 +450,6 @@ export default function SSTVDecoder({ selectedMode, onModeChange }: SSTVDecoderP
       <SettingsPanel
         currentMode={selectedMode}
         onModeChange={handleModeChange}
-        disabled={state.isRecording}
       />
 
       {/* Controls */}

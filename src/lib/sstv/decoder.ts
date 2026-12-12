@@ -298,8 +298,10 @@ export class SSTVDecoder {
     this.syncDetector.reset();
     this.lineDecoder.reset();
 
-    // Clear audio buffer
+    // Clear audio buffers (raw + demodulated) so no samples from a previous
+    // session can leak into the first lines of the next one
     this.audioBuffer.fill(0);
+    this.demodulatedBuffer.fill(0);
 
     // Clear image data to black
     for (let i = 0; i < this.imageData.length; i += 4) {
