@@ -121,8 +121,32 @@ export class RallyMusic {
     } else if (this.timer !== null) {
       this.pendingMode = mode !== this.effectiveMode ? mode : null;
     } else {
-      this.startTransport();
+      this.reconcileTransport();
     }
+  }
+
+  /**
+   * Apply the phase mode and the combined audible gate as one atomic update.
+   * GameAudio derives both from a single state snapshot (phase + focus +
+   * visibility + master mute + the independent music preference + context
+   * state), so the scheduler never observes a contradictory mode/enabled
+   * pair across the pause / tab-switch / mute / music-toggle paths.
+   */
+  syncSession(mode: MusicMode, enabled: boolean): void {
+    if (this.disposed) return;
+    this.mode = mode;
+    this.enabled = enabled;
+    if (!enabled || silentMode(mode) || this.context.state !== 'running') {
+      if (silentMode(mode)) this.pendingMode = null;
+      this.stopTransport();
+      return;
+    }
+    if (this.timer !== null) {
+      // While the clock runs, layer switches stay quantized to a beat boundary.
+      this.pendingMode = mode !== this.effectiveMode ? mode : null;
+      return;
+    }
+    this.startTransport();
   }
 
   setIntensity(value: number): void {
@@ -141,8 +165,17 @@ export class RallyMusic {
   setEnabled(enabled: boolean): void {
     if (this.disposed) return;
     this.enabled = enabled;
-    if (enabled) this.startTransport();
-    else this.stopTransport();
+    this.reconcileTransport();
+  }
+
+  /** Single convergence point: exactly one transport when the gate is open. */
+  private reconcileTransport(): void {
+    if (this.disposed) return;
+    if (this.enabled && !silentMode(this.mode) && this.context.state === 'running') {
+      this.startTransport();
+    } else {
+      this.stopTransport();
+    }
   }
 
   get snapshot(): { mode: MusicMode; enabled: boolean; volume: number; intensity: number; bar: number; activeSources: number; timerActive: boolean; scheduledNotes: number } {
@@ -172,6 +205,11 @@ export class RallyMusic {
 
   private readonly handleContextState = (): void => {
     if (this.disposed) return;
+    // Keep the original transitions here: a running context only offers to
+    // start the transport (the enabled/mode guards decide), and a non-running
+    // context tears the transport down. Routing "running" through the gate
+    // reconciler would stop voices that a direct RallyMusic user (e.g. the
+    // offline render test, which schedules steps without setEnabled) owns.
     if (this.context.state === 'running') this.startTransport();
     else this.stopTransport();
   };

@@ -1,5 +1,5 @@
 import type { GameEvent, GamePhase } from './types';
-import { RallyMusic } from './music';
+import { RallyMusic, type MusicMode } from './music';
 
 type FeedbackSound = 'warning' | 'hitConfirm' | 'driftReady' | 'charged';
 type SoundType = GameEvent['type'] | 'click' | 'go' | FeedbackSound;
@@ -130,15 +130,22 @@ export class GameAudio {
   private refreshMix() {
     const context = this.context;
     if (!context || this.disposed || context.state === 'closed') return;
+    // One derived session snapshot feeds every bus and the music transport, so
+    // pause, tab visibility, window focus, master mute and the independent
+    // music switch can never disagree about whether race audio is live.
     const visible = this.focused && !document.hidden;
+    const running = context.state === 'running';
     // Cancel delayed notes too: a hidden or paused race must not finish a warning
     // sequence, or replay its tail when the player returns/unmutes.
-    if (this._muted || !visible || this._effectsVolume === 0 || this.phase === 'paused' || context.state !== 'running') this.stopOneShots();
+    if (this._muted || !visible || this._effectsVolume === 0 || this.phase === 'paused' || !running) this.stopOneShots();
     this.master?.gain.setTargetAtTime(!this._muted && visible ? 0.66 : 0, context.currentTime, 0.025);
     this.effectsBus?.gain.setTargetAtTime(this._effectsVolume, context.currentTime, 0.035);
     this.music?.setVolume(this._musicVolume);
-    this.music?.setMode(visible ? this.phase : 'hidden');
-    this.music?.setEnabled(this._musicEnabled && !this._muted && visible && context.state === 'running');
+    // The music preference stays independent of master mute; the combined gate
+    // only decides whether the scheduler may run right now.
+    const musicMode: MusicMode = visible ? this.phase : 'hidden';
+    const musicGate = this._musicEnabled && !this._muted && visible && running;
+    this.music?.syncSession(musicMode, musicGate);
   }
 
   update(speed: number, boosting: boolean, drifting: boolean, active: boolean): void {
