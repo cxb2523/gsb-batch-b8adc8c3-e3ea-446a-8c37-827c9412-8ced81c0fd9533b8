@@ -46,6 +46,7 @@ import { IMPACT_BOUNCE, IMPACT_STRIDE } from "./physics/collisions.js";
 /** @typedef {import('./settings.js').SettingKey} SettingKey */
 /** @typedef {import('./settings.js').Settings} Settings */
 /** @typedef {import('./share.js').SharedState} SharedState */
+/** @typedef {import('./ui/recorder.js').Recording} Recording */
 
 /**
  * Simulated time per real second at speed 1×. Slow on purpose: a typical orbit takes
@@ -230,6 +231,10 @@ class App {
 	#recordingUrls = [];
 
 	constructor() {
+		// If the recorder gives up by itself (MediaRecorder error), finish through the
+		// same idempotent path as the stop button so the REC indicator never stays on
+		// for a recording that no longer exists.
+		this.recorder.onAutoStop = () => void this.#finishRecording();
 		this.client = new SimulationClient({
 			config: simulationConfig(this.settings),
 			// Ask for the steps already owed as soon as the worker is free, instead of
@@ -492,31 +497,52 @@ class App {
 	}
 
 	async toggleRecording() {
-		if (this.#finishingRecording) return;
-		if (this.recorder.recording) {
-			await this.#finishRecording();
-			return;
-		}
+		// While a stopped recording's video is still finishing, every trigger (the REC
+		// button, V, the time limit racing a click) awaits the same finish instead of
+		// starting a second result.
+		if (this.#finishing) return this.#finishing;
+		if (this.recorder.recording) return this.#finishRecording();
 		const rgb = parseHexColor(this.settings.background) ?? { r: 0, g: 0, b: 0 };
 		this.recorder.start(this.renderer.canvas, [rgb.r, rgb.g, rgb.b]);
 		this.#syncRecordingIndicator();
 		this.toast.show("Recording… press V or tap REC to stop", 2500);
 	}
 
-	/** Set while a stopped recording's video is still being finished. */
-	#finishingRecording = false;
+	/** The in-flight finish of the current/last stop, so repeated stops share one result. */
+	#finishing = /** @type {Promise<void> | null} */ (null);
 
-	async #finishRecording() {
+	/**
+	 * Stops the recording once and shows its result. Safe to call repeatedly: the
+	 * recorder counts as stopped straight away and later calls await the same work,
+	 * so the time limit and a manual stop can never produce two downloads.
+	 *
+	 * @returns {Promise<void>}
+	 */
+	#finishRecording() {
+		if (this.#finishing) return this.#finishing;
+		if (!this.recorder.recording) return Promise.resolve();
 		const stopping = this.recorder.stop();
 		this.#syncRecordingIndicator();
-		this.#finishingRecording = true;
+		const work = this.#showRecording(stopping);
+		this.#finishing = work;
+		const clear = () => {
+			if (this.#finishing === work) this.#finishing = null;
+		};
+		work.then(clear, clear);
+		return work;
+	}
+
+	/** @param {Promise<Recording | null>} stopping */
+	async #showRecording(stopping) {
 		let recording;
 		try {
 			recording = await stopping;
-		} finally {
-			this.#finishingRecording = false;
+		} catch (error) {
+			console.warn(error);
+			this.toast.show("Couldn't finish the recording");
+			return;
 		}
-		if (!recording) return; // already finished (e.g. the time limit and V together)
+		if (!recording) return; // already finished by a shared/foreign stop
 		this.#discardRecording();
 		const video = byId("recording-video", HTMLVideoElement);
 		const gif = byId("recording-gif", HTMLImageElement);
@@ -547,7 +573,9 @@ class App {
 		byId("recording-info", HTMLElement).textContent =
 			`${recording.seconds.toFixed(1)} s recorded.` +
 			(recording.gifTruncated ? " The GIF stops early to keep the file small." : "");
-		this.recordingDialog.showModal();
+		// The dialog is normally closed at this point; guard the open call so a
+		// programmatic re-record while it is open just replaces its contents.
+		if (!this.recordingDialog.open) this.recordingDialog.showModal();
 	}
 
 	#discardRecording() {
@@ -862,10 +890,14 @@ class App {
 	}
 
 	#replaceRenderer() {
-		if (this.recorder.recording) void this.#finishRecording();
+		// A rebuild (lost context, ...) replaces the page canvas node. The recording
+		// keeps its private composite stream and GIF encoder; point it at the new
+		// canvas instead of stopping, so already captured frames and the UI state
+		// survive the rebuild. The per-frame capture also re-binds the live canvas.
 		this.renderer.dispose();
 		this.renderer = this.#createRenderer();
 		this.renderer.resize(this.camera.width, this.camera.height, this.#dpr || 1);
+		this.recorder.setSource(this.renderer.canvas);
 		this.#lastCamera = this.camera.snapshot();
 	}
 
@@ -1128,7 +1160,7 @@ class App {
 		});
 
 		if (this.recorder.recording) {
-			this.recorder.captureFrame(now);
+			this.recorder.captureFrame(now, this.renderer.canvas);
 			byId("rec-time", HTMLElement).textContent = formatClock(this.recorder.seconds);
 			if (this.recorder.seconds > MAX_RECORDING_SECONDS) void this.#finishRecording();
 		}
