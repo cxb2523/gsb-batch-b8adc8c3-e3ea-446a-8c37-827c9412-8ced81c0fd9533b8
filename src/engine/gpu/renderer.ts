@@ -24,7 +24,7 @@ import {
   type LightingSetup,
   type ViewSetup,
 } from './scene-draw';
-import { createPost } from './post';
+import { createPost, type PostToneInfo } from './post';
 import { createTextureStore, type TextureStore } from './textures';
 import { createBaker, type Baker } from './baker';
 import { createSky, CUBE_FACES } from './sky';
@@ -135,6 +135,8 @@ export type GpuRenderer = {
   onDeviceLost: (handler: ((reason: string) => void) | null) => void;
   /** Internal render size for scene and post (pixel budget × dynamic resolution vs canvas). */
   renderSize: () => readonly [number, number];
+  /** Adaptive tone-control config + post resource lifetime accounting (QA / stress probes). */
+  postTone: () => PostToneInfo;
   frame: (dt: number, input: FrameInput) => void;
   stats: () => Record<string, unknown>;
   dispose: () => void;
@@ -1251,6 +1253,7 @@ export const createGpuRenderer = async (canvas: HTMLCanvasElement): Promise<GpuR
     postState,
     resize,
     renderSize: () => renderSize,
+    postTone: () => post.toneInfo(),
     onQualityFloor: (handler) => {
       onFloor = handler;
     },
@@ -1305,6 +1308,7 @@ export const createGpuRenderer = async (canvas: HTMLCanvasElement): Promise<GpuR
         cascades: CASCADE_COUNT,
         environment: envTexture ? 'sky' : 'none',
         interiorProbe: interiorTexture !== null,
+        tone: post.toneInfo(),
       };
     },
     dispose: (): void => {

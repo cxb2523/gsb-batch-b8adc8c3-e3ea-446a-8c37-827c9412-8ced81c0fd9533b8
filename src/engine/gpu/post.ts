@@ -10,6 +10,7 @@ import type { GpuTimer } from './gpu-timer';
 import { mat4Invert, mat4Multiply } from './math';
 import { postShader, POST_PASSES, type PostPassName, type PostTexKind } from './post-shaders';
 import type { PointLightItem } from './render-list';
+import { TONE } from './tone-control';
 
 /** Grade / volume look constants. */
 const LOOK = {
@@ -35,11 +36,9 @@ const LOOK = {
   // Halved chromatic aberration: tight vertical stripes (corrugation, fences) no longer get obvious red/blue fringes
   chromaticAberration: 0.00065,
   vignette: 0.24,
-  // Local exposure (grade.wgsl localExposure): base distance from mid-gray; highlights × 0.75, shadows × 0.9; detail unchanged.
-  // See docs/design-notes.md (UE default 1 / 1 is off)
-  localHighlight: 0.75,
-  localShadow: 0.9,
-  localDetail: 1,
+  // Local exposure reference factors at TONE.spreadRef; the per-frame adaptive curve in grade.wgsl
+  // (mirrored by tone-control.ts) interpolates around these from the meter's stop spread. Detail is always 1.
+  localDetail: TONE.detail,
   grain: 0.02,
   sharpen: 0.3,
 } as const;
@@ -98,11 +97,39 @@ export type PostInputs = {
   target: GPUTextureView;
 };
 
+/** QA/observability snapshot of the adaptive tone control and post resource lifetime. */
+export type PostToneInfo = {
+  /** Adaptive curve constants actually wired to grade.wgsl / adapt.wgsl. */
+  spreadFlat: number;
+  spreadRef: number;
+  spreadWide: number;
+  kHiRef: number;
+  kShRef: number;
+  kHiFlat: number;
+  kShFlat: number;
+  meterRateBright: number;
+  meterRateDark: number;
+  visRate: number;
+  /** Monotonic frame / resize counters; equal-size resize early-returns and does not count. */
+  frames: number;
+  resizes: number;
+  /** Currently alive post-owned GPU textures / per-pass uniform buffers (must plateau after stress settles). */
+  liveTextures: number;
+  liveBuffers: number;
+  /** Cumulative create/destroy totals: over a stress run the deltas must match (no accumulation). */
+  texturesCreated: number;
+  texturesDestroyed: number;
+  buffersCreated: number;
+  buffersDestroyed: number;
+};
+
 export type Post = {
   resize(width: number, height: number): void;
   setNoise(rgba: Uint8Array, size: number): void;
   encode(enc: GPUCommandEncoder, inputs: PostInputs): void;
   prewarm(): Promise<void>;
+  /** Live adaptive-tone config + resource accounting (exposed via renderer stats / __G). */
+  toneInfo(): PostToneInfo;
   dispose(): void;
 };
 
@@ -248,6 +275,19 @@ export const createPost = (
     group: GPUBindGroup | null;
   };
   const instances = new Map<string, Instance>();
+  // Lifetime accounting for the no-VRAM-growth acceptance (A5): every post-owned
+  // texture/buffer create is paired with a destroy, so live counts plateau across
+  // resize / quality-switch stress instead of climbing monotonically.
+  const accounting = {
+    liveTextures: 0,
+    texturesCreated: 0,
+    texturesDestroyed: 0,
+    liveBuffers: 0,
+    buffersCreated: 0,
+    buffersDestroyed: 0,
+    frames: 0,
+    resizes: 0,
+  };
   const instance = (id: string): Instance => {
     let inst = instances.get(id);
     if (!inst) {
@@ -262,6 +302,8 @@ export const createPost = (
         group: null,
       };
       instances.set(id, inst);
+      accounting.liveBuffers += 1;
+      accounting.buffersCreated += 1;
     }
     return inst;
   };
@@ -355,7 +397,19 @@ export const createPost = (
       format,
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
     });
+    accounting.liveTextures += 1;
+    accounting.texturesCreated += 1;
     return { texture, view: texture.createView(), width: texture.width, height: texture.height };
+  };
+  const destroyTarget = (t: Target): void => {
+    t.texture.destroy();
+    accounting.liveTextures -= 1;
+    accounting.texturesDestroyed += 1;
+  };
+  const destroyGpuTexture = (texture: GPUTexture): void => {
+    texture.destroy();
+    accounting.liveTextures -= 1;
+    accounting.texturesDestroyed += 1;
   };
 
   let targets: Record<string, Target> | null = null;
@@ -384,7 +438,7 @@ export const createPost = (
   };
 
   const destroyTargets = (): void => {
-    for (const t of [...Object.values(targets ?? {}), ...down, ...up]) t.texture.destroy();
+    for (const t of [...Object.values(targets ?? {}), ...down, ...up]) destroyTarget(t);
     targets = null;
     down = [];
     up = [];
@@ -394,6 +448,7 @@ export const createPost = (
     const w = Math.max(8, Math.floor(width));
     const h = Math.max(8, Math.floor(height));
     if (targets && full[0] === w && full[1] === h) return;
+    accounting.resizes += 1;
     destroyTargets();
     full = [w, h];
     half = [Math.max(4, Math.ceil(w / 2)), Math.max(4, Math.ceil(h / 2))];
@@ -551,20 +606,24 @@ export const createPost = (
   return {
     resize,
     setNoise(rgba, size) {
-      noise?.destroy();
+      if (noise) destroyGpuTexture(noise);
       noise = device.createTexture({
         size: [size, size],
         format: 'rgba8unorm',
         usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
       });
+      accounting.liveTextures += 1;
+      accounting.texturesCreated += 1;
       device.queue.writeTexture(
         { texture: noise },
         rgba as unknown as GPUAllowSharedBufferSource,
         { bytesPerRow: size * 4 },
         [size, size],
       );
-      dirt?.texture.destroy();
-      dirt = null;
+      if (dirt) {
+        destroyTarget(dirt);
+        dirt = null;
+      }
     },
     encode(enc, inp) {
       if (!targets) return;
@@ -661,7 +720,11 @@ export const createPost = (
           [sx * 5, 0, 0],
         );
       }
-      // Manual exposure < 2: metering and sun-occlusion rates stay 1 (per-frame values).
+      // Frame-rate-independent asymmetric meter smoothing (adapt.wgsl): pu.a =
+      // (brightening rate, sun-vis rate, darkening rate, dt). The smoothed key feeds
+      // slExposure() in composite/grade and the smoothed spread channel (ad.b) drives
+      // the adaptive LE curve in grade — camera motion / rain spikes cannot cause a
+      // single-frame brightness jump, and indoor/outdoor crossings converge smoothly.
       const adaptNext = adapt[1 - adaptIdx]!;
       run(
         enc,
@@ -669,7 +732,7 @@ export const createPost = (
         'adapt',
         adaptNext,
         [adaptPrev, down[BLOOM_LEVELS - 1]!, inp.depth, inp.viewmodelDepth],
-        [1, 1],
+        [TONE.meterRateBright, TONE.visRate, TONE.meterRateDark, inp.dt],
       );
       adaptIdx = 1 - adaptIdx;
       run(enc, 'localLumH', 'localLumH', t['localTmp']!, [down[2]!]);
@@ -688,20 +751,45 @@ export const createPost = (
           adaptNext,
           t['local']!,
         ],
-        [skip.has('localLum') ? 0 : 1, LOOK.localHighlight, LOOK.localShadow, LOOK.localDetail],
+        [skip.has('localLum') ? 0 : 1, TONE.kHiRef, TONE.kShRef, LOOK.localDetail],
       );
       run(enc, 'final', 'final', { view: inp.target, format: swapFormat }, [t['ldr']!]);
+      accounting.frames += 1;
     },
+    toneInfo: (): PostToneInfo => ({
+      spreadFlat: TONE.spreadFlat,
+      spreadRef: TONE.spreadRef,
+      spreadWide: TONE.spreadWide,
+      kHiRef: TONE.kHiRef,
+      kShRef: TONE.kShRef,
+      kHiFlat: TONE.kHiFlat,
+      kShFlat: TONE.kShFlat,
+      meterRateBright: TONE.meterRateBright,
+      meterRateDark: TONE.meterRateDark,
+      visRate: TONE.visRate,
+      frames: accounting.frames,
+      resizes: accounting.resizes,
+      liveTextures: accounting.liveTextures,
+      liveBuffers: accounting.liveBuffers,
+      texturesCreated: accounting.texturesCreated,
+      texturesDestroyed: accounting.texturesDestroyed,
+      buffersCreated: accounting.buffersCreated,
+      buffersDestroyed: accounting.buffersDestroyed,
+    }),
     prewarm,
     dispose() {
       froxel.dispose();
       destroyTargets();
-      adapt.forEach((a) => a.texture.destroy());
-      dirt?.texture.destroy();
-      black.texture.destroy();
-      noise?.destroy();
+      adapt.forEach((a) => destroyTarget(a));
+      if (dirt) destroyTarget(dirt);
+      destroyTarget(black);
+      if (noise) destroyGpuTexture(noise);
       uBuf.destroy();
-      instances.forEach((i) => i.buf.destroy());
+      instances.forEach((i) => {
+        i.buf.destroy();
+        accounting.liveBuffers -= 1;
+        accounting.buffersDestroyed += 1;
+      });
     },
   };
 };

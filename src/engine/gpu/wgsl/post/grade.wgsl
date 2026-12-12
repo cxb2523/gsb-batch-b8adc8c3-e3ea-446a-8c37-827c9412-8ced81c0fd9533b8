@@ -62,10 +62,44 @@ fn flare(uv: vec2f, sun: vec2f, vis: f32) -> vec3f {
   return c * vis;
 }
 // Local exposure (UE Local Exposure, ThreeRT post): split post-exposure log2 luminance into base (local-lum.wgsl edge-aware blur)
-// and detail; compress only base distance from mid-gray (metering avg): highlights × pu.a.y, shadows × pu.a.z, detail × pu.a.w.
-// Rainy night sodium on ground not blown out, readable container shadows, no gray wash (detail unchanged). pu.a.x off disables (?skip=localLum).
+// and detail; compress only base distance from the metered anchor (adapt.r * expo), detail × pu.a.w stays 1:1 so crisp detail
+// survives and the image never turns into a gray wash. pu.a.x off disables (?skip=localLum).
+//
+// The highlight/shadow factors are NOT fixed constants: adapt.wgsl measures the scene's log2 luminance spread (ad.b, smoothed)
+// from the same metering grid, and the curve below maps spread -> kHi/kSh. At LE_SPREAD_REF the curve reproduces the shipped
+// 0.75 / 0.90 look (pu.a.y / pu.a.z are those reference factors from post.ts); a wide container-shadow -> sodium-ground range
+// adds compression (kHi down to ~0.60, kSh ~0.82); a flat scene eases toward weak compression (0.88 / 0.96). Because the driver
+// is per-frame scene data, quality tier / resolution / MSAA switches cannot change the response for the same view (A2 coherence).
+// The TS oracle is gpu/tone-control.ts mapSpreadToStrengths; tone-curve-parity.test.ts locks the constants/formula in sync.
 // Base is 1/8 res: joint bilateral upsample (Kopf 2007) using this pixel's luminance — 3×3 low-res neighbors with similar brightness — no halos at edges.
-fn localExposure(col: vec3f, uv: vec2f, midLog: f32, expoLog: f32) -> vec3f {
+const LE_SPREAD_FLAT = 1.0;
+const LE_SPREAD_REF = 4.5;
+const LE_SPREAD_WIDE = 8.0;
+const LE_SPREAD_MAX = 12.0;
+const LE_K_HI_FLAT = 0.88;
+const LE_K_SH_FLAT = 0.96;
+const LE_HI_BOOST = 0.15;
+const LE_SH_BOOST = 0.08;
+const LE_K_HI_FLOOR = 0.58;
+const LE_K_HI_CEIL = 0.95;
+const LE_K_SH_FLOOR = 0.8;
+const LE_K_SH_CEIL = 0.99;
+fn leSmooth01(x: f32) -> f32 {
+  let t = clamp(x, 0.0, 1.0);
+  return t * t * (3.0 - 2.0 * t);
+}
+fn leStrengths(spreadArg: f32) -> vec2f {
+  let spread = clamp(spreadArg, 0.0, LE_SPREAD_MAX);
+  let tFlat = leSmooth01((spread - LE_SPREAD_FLAT) / (LE_SPREAD_REF - LE_SPREAD_FLAT));
+  let tWide = clamp((spread - LE_SPREAD_REF) / (LE_SPREAD_WIDE - LE_SPREAD_REF), 0.0, 1.0);
+  // Interpolate the compression amount c = 1 - k (flat endpoints -> shipped reference from pu.a -> wide boost).
+  let cHi = (1.0 - LE_K_HI_FLAT) + ((1.0 - pu.a.y) - (1.0 - LE_K_HI_FLAT)) * tFlat + LE_HI_BOOST * tWide;
+  let cSh = (1.0 - LE_K_SH_FLAT) + ((1.0 - pu.a.z) - (1.0 - LE_K_SH_FLAT)) * tFlat + LE_SH_BOOST * tWide;
+  let kHi = clamp(1.0 - cHi, LE_K_HI_FLOOR, LE_K_HI_CEIL);
+  let kSh = clamp(1.0 - cSh, LE_K_SH_FLOOR, LE_K_SH_CEIL);
+  return vec2f(kHi, kSh);
+}
+fn localExposure(col: vec3f, uv: vec2f, midLog: f32, expoLog: f32, spread: f32) -> vec3f {
   if (pu.a.x < 0.5) { return col; }
   let l = log2(max(luma(col), 1e-6));
   let texel = 1.0 / vec2f(textureDimensions(tLocal));
@@ -85,7 +119,8 @@ fn localExposure(col: vec3f, uv: vec2f, midLog: f32, expoLog: f32) -> vec3f {
   // All 9 neighbors 5–6 stops away (tiny ember, bulb in shadow) → weights ~0:
   // fall back to unweighted mean so base is not pulled toward log 0
   base = select(base / ws, sum9 / 9.0, ws < 1e-4);
-  let k = select(pu.a.z, pu.a.y, base > midLog);
+  let ks = leStrengths(spread);
+  let k = select(ks.y, ks.x, base > midLog);
   let want = midLog + (base - midLog) * k + (l - base) * pu.a.w;
   return col * exp2(want - l);
 }
@@ -116,7 +151,7 @@ fn localExposure(col: vec3f, uv: vec2f, midLog: f32, expoLog: f32) -> vec3f {
   }
   let expo = slExposure();
   col *= expo;
-  col = localExposure(col, vUv, log2(max(ad.r * expo, 1e-6)), log2(expo));
+  col = localExposure(col, vUv, log2(max(ad.r * expo, 1e-6)), log2(expo), ad.b);
   col += vec3f(1.0, 0.97, 0.9) * uFlash * 2.5;
   col = mix(slAces(col), slAgx(col), u.g5.x);
   var l = luma(col);
