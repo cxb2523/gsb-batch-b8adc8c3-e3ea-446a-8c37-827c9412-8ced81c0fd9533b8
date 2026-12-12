@@ -371,6 +371,9 @@ export class Vehicle implements IVehicle {
       this.body.enableCcd(false);
       this.controls.throttle = this.controls.steer = 0;
       this.controls.handbrake = false;
+      // A cruiser's siren belongs to the active unit: leaving the seat must silence it,
+      // otherwise the loop keeps following the abandoned car for the rest of the chase.
+      this.state.sirenOn = false;
     }
     this.game.events.emit('vehicle:exited', { vehicle: this, who });
   }

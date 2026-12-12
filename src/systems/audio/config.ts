@@ -11,7 +11,10 @@ export const AudioConfig = {
     maxDistance: 220,
     /** `play()` of a `.loop` id plays it for this long, then fades. */
     playLoopSeconds: 1.5,
+    /** Fade-out when a loop is stopped (seconds). Keeps exits/explosions click-free. */
     stopFade: 0.08,
+    /** Fade-in when a loop starts (seconds), so mounting cars never clicks or jumps. */
+    startFade: 0.06,
     /** Time constant for `setLoopParams` ramps. */
     paramRamp: 0.04,
     /** How far ahead periodic loops schedule their events. */

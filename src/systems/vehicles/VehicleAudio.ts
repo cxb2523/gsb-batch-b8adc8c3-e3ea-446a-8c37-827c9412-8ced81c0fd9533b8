@@ -21,7 +21,17 @@ const RANGE2: Record<LoopKind, number> = {
   siren: 400 ** 2,
 };
 
-/** Starts/stops the looping sounds each vehicle needs based on distance and state. */
+/**
+ * Owns the looping sounds (engine, skid, fire, siren) of every vehicle.
+ *
+ * Invariant: at most ONE loop of each kind is registered per vehicle, and every
+ * registered handle is live. A handle can die behind our back when the voice pool
+ * steals it (cap reached) or the audio graph is unavailable; `reapDeadHandles`
+ * drops those entries every frame so the loop is restarted instead of leaking.
+ * A vehicle's sounds follow its lifecycle exactly: they start when a controller
+ * takes the wheel (or it catches fire) and stop on exit, wreck, explosion,
+ * despawn or when it leaves the hearing range.
+ */
 export class VehicleAudio {
   private readonly loops: Record<LoopKind, Map<Vehicle, LoopHandle>> = {
     engine: new Map(),
@@ -33,6 +43,7 @@ export class VehicleAudio {
   constructor(private readonly game: Game) {}
 
   update(vehicles: readonly Vehicle[], listener: V3): void {
+    this.reapDeadHandles();
     const audio = this.game.audio;
     for (let i = 0; i < vehicles.length; i++) {
       const v = vehicles[i];
@@ -59,8 +70,17 @@ export class VehicleAudio {
   private sync(kind: LoopKind, v: Vehicle, wanted: boolean): LoopHandle | null {
     const map = this.loops[kind];
     let handle = map.get(v) ?? null;
+    if (handle && !handle.alive) {
+      // Stolen by the voice pool (or never backed by a graph): drop so it can restart.
+      map.delete(v);
+      handle = null;
+    }
     if (wanted && !handle) {
       handle = this.game.audio.loop(LOOP_IDS[kind], { position: v.position });
+      if (!handle.alive) {
+        // Audio graph unavailable: do not cache a handle that can never produce sound.
+        return null;
+      }
       if (kind === 'siren') this.game.audio.siren(handle, true);
       map.set(v, handle);
     } else if (!wanted && handle) {
@@ -72,14 +92,48 @@ export class VehicleAudio {
     return handle;
   }
 
-  /** Stop everything attached to a vehicle (despawn). */
+  /**
+   * Removes handles whose voice ended without a stop() call (voice-pool theft,
+   * pool killAll on dispose). Without this the per-vehicle maps would grow stale
+   * entries forever and the affected vehicle would never get its loop back.
+   */
+  private reapDeadHandles(): void {
+    for (const kind of Object.keys(this.loops) as LoopKind[]) {
+      const map = this.loops[kind];
+      for (const [v, handle] of map) {
+        if (!handle.alive) map.delete(v);
+      }
+    }
+  }
+
+  /** Live loop count per kind (debug/test introspection; dead handles are never counted). */
+  activeCount(kind?: LoopKind): number {
+    if (kind) {
+      let n = 0;
+      for (const handle of this.loops[kind].values()) if (handle.alive) n++;
+      return n;
+    }
+    let total = 0;
+    for (const k of Object.keys(this.loops) as LoopKind[]) total += this.activeCount(k);
+    return total;
+  }
+
+  /** True while this vehicle owns a live loop of the kind. */
+  hasLoop(v: Vehicle, kind: LoopKind): boolean {
+    const handle = this.loops[kind].get(v);
+    return !!handle && handle.alive;
+  }
+
+  /** Stop everything attached to a vehicle (despawn). Idempotent. */
   remove(v: Vehicle): void {
     for (const kind of Object.keys(this.loops) as LoopKind[]) this.sync(kind, v, false);
   }
 
   dispose(): void {
     for (const map of Object.values(this.loops)) {
-      for (const handle of map.values()) this.game.audio.stop(handle);
+      for (const handle of map.values()) {
+        if (handle.alive) this.game.audio.stop(handle);
+      }
       map.clear();
     }
   }

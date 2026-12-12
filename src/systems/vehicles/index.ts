@@ -299,6 +299,13 @@ export class VehicleSystem implements GameSystem, IVehiclesPeer {
       v.explode();
       return true;
     },
+    /** Toggle the siren of the player's current vehicle (no-op for civilian cars). */
+    siren: (on?: unknown): boolean => {
+      const v = this.control.vehicle;
+      if (!v) return false;
+      v.setSiren(on === undefined ? !v.state.sirenOn : on === true || on === 'true' || on === 1 || on === 'on');
+      return v.state.sirenOn;
+    },
     count: (): number => this.live.length,
     state: (): Record<string, unknown> | null => {
       const v = this.control.vehicle;
@@ -323,6 +330,14 @@ export class VehicleSystem implements GameSystem, IVehiclesPeer {
       for (let i = this.live.length - 1; i >= 0; i--) if (!this.live[i].playerDriven) this.despawn(this.live[i]);
       return n - this.live.length;
     },
+    /** Live vehicle loop counts (engine/skid/fire/siren and total) — must stay bounded. */
+    audioLoops: (): Record<string, number> => ({
+      engine: this.audio.activeCount('engine'),
+      skid: this.audio.activeCount('skid'),
+      fire: this.audio.activeCount('fire'),
+      siren: this.audio.activeCount('siren'),
+      total: this.audio.activeCount(),
+    }),
   };
 }
 

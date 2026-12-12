@@ -51,7 +51,15 @@ export class Voice implements PoolVoice {
     this.userPitch = pitch;
     this.recipeGain = recipe.gain ?? 1;
     this.input = ctx.createGain();
-    this.input.gain.value = Math.max(MIN_GAIN, volume * this.recipeGain);
+    const targetGain = Math.max(MIN_GAIN, volume * this.recipeGain);
+    if (loop) {
+      // Soft attack: loops (engine/siren/ambient) begin at silence and ramp up so
+      // mounting a car or toggling a siren never produces a click or a volume jump.
+      this.input.gain.setValueAtTime(MIN_GAIN, now);
+      this.input.gain.setTargetAtTime(targetGain, now, AudioConfig.voices.startFade / 3);
+    } else {
+      this.input.gain.value = targetGain;
+    }
     if (position) {
       this.panner = graph.createPanner();
       this.panner.positionX.value = position.x;

@@ -189,6 +189,11 @@ export class Helicopter implements Entity, IDamageable {
     this.object3d.position.copy(this.position);
     this.object3d.rotation.y = this.heading;
     this.body.setNextKinematicTranslation(this.position);
+    // The voice pool may have stolen the loop (cap reached): drop the dead handle so
+    // position updates no-opt instead of driving a voice that no longer exists.
+    if (this.loop && !this.loop.alive) {
+      this.loop = null;
+    }
     if (this.loop) this.ctx.game.audio.setLoopParams(this.loop, { position: this.position });
   }
 
