@@ -8,14 +8,16 @@ import { Worker, isMainThread, workerData, parentPort } from 'node:worker_thread
 import { fileURLToPath } from 'node:url';
 import { installPlugin } from './plugins.js';
 
-const FAUST_DIR = fileURLToPath(new URL('../../node_modules/@grame/faustwasm/', import.meta.url));
+const FAUST_DIR = new URL('../../node_modules/@grame/faustwasm/', import.meta.url);
 const ID = /^[a-z][a-z0-9-]{1,40}$/;
 
 // ---- compiler (worker side) ----
 if (!isMainThread && workerData?.faustJob) {
   (async () => {
-    const { instantiateFaustModuleFromFile, LibFaust, FaustCompiler } = await import(`${FAUST_DIR}dist/esm/index.js`);
-    const compiler = new FaustCompiler(new LibFaust(await instantiateFaustModuleFromFile(`${FAUST_DIR}libfaust-wasm/libfaust-wasm.js`)));
+    // The ESM import needs a file: URL on Windows (a plain absolute path is rejected);
+    // the emscripten loader for the WASM module takes an ordinary file path.
+    const { instantiateFaustModuleFromFile, LibFaust, FaustCompiler } = await import(new URL('dist/esm/index.js', FAUST_DIR).href);
+    const compiler = new FaustCompiler(new LibFaust(await instantiateFaustModuleFromFile(fileURLToPath(new URL('libfaust-wasm/libfaust-wasm.js', FAUST_DIR)))));
     try {
       const f = await compiler.createMonoDSPFactory(workerData.name, workerData.code, '-ftz 2');
       if (!f) throw new Error(compiler.getErrorMessage() || 'Faust compilation failed');

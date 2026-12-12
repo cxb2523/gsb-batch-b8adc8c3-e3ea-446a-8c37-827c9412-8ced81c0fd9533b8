@@ -3,12 +3,12 @@
 // its description says.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fileURLToPath } from 'node:url';
 import { OfflineAudioContext, AudioWorkletNode } from 'node-web-audio-api';
 import { buildMoreEffect, MORE_EFFECTS } from '../public/js/engine/morefx.js';
 
 const SR = 48000;
-const WORKLET = fileURLToPath(new URL('../public/js/engine/dsp-worklet.js', import.meta.url));
+// file: URL — node-web-audio-api loads the worklet as an ES module (plain Windows paths fail).
+const WORKLET = new URL('../public/js/engine/dsp-worklet.js', import.meta.url).href;
 const defaults = (type) => Object.fromEntries(Object.entries(MORE_EFFECTS[type].params).map(([k, v]) => [k, v.default]));
 const P = (type) => (params) => ({ ...defaults(type), ...(params || {}) });
 const TYPES = Object.keys(MORE_EFFECTS);

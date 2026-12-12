@@ -18,11 +18,12 @@ import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { freePort } from './helpers.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
-const WORKLET = path.join(ROOT, 'public/js/engine/dsp-worklet.js');
+// file: URL — node-web-audio-api loads the worklet as an ES module (plain Windows paths fail).
+const WORKLET = pathToFileURL(path.join(ROOT, 'public/js/engine/dsp-worklet.js')).href;
 
 // ── server ───────────────────────────────────────────────────────────────
 export async function startServer() {

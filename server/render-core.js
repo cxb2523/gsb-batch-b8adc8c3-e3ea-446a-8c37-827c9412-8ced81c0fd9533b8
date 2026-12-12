@@ -2,14 +2,16 @@
 // short renders and inside worker threads for parallel ones. Only the needed part of
 // each asset is read from disk, so memory stays bounded for long sessions.
 import fs from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { OfflineAudioContext, AudioWorkletNode } from 'node-web-audio-api';
 import { buildProjectGraph, loadWorklets, setWorkletNode } from '../public/js/engine/graph.js';
 import { registerPlugin, loadPluginModules } from '../public/js/engine/plugins.js';
 import { irAssetIds } from '../public/js/engine/studiofx.js';
 
 setWorkletNode(AudioWorkletNode);
-const WORKLET_PATH = fileURLToPath(new URL('../public/js/engine/dsp-worklet.js', import.meta.url));
+// addModule() loads the worklet as an ES module: on Windows a plain absolute path is
+// rejected by the ESM loader ("unsupported scheme d:"), so always hand it a file: URL.
+const WORKLET_URL = pathToFileURL(fileURLToPath(new URL('../public/js/engine/dsp-worklet.js', import.meta.url))).href;
 
 async function wavLayout(fh) {
   const head = Buffer.alloc(65536);
@@ -52,7 +54,13 @@ export async function readWavFrames(file, f0, f1) {
 export async function renderSegment(project, files, { from, to, contentEnd, plugins = [] }) {
   for (const pl of plugins) registerPlugin(pl.manifest);
   const sr = project.sampleRate;
-  const length = Math.max(1, Math.round((to - from) * sr));
+  // k-rate AudioParams (worklet effects) are evaluated once per 128-frame render quantum,
+  // so a segment whose start is not quantum-aligned samples automation ramps on a shifted
+  // grid and drifts from the single-pass render. Start on a quantum boundary and trim.
+  const frames = Math.round(from * sr);
+  const lead = frames % 128;
+  const fromQ = (frames - lead) / sr;
+  const length = Math.max(1, Math.round((to - fromQ) * sr));
   const nch = project.channels === 6 ? 6 : 2;
   const ctx = new OfflineAudioContext(nch, length, sr);
   const playEnd = Math.min(to, contentEnd);
@@ -60,9 +68,9 @@ export async function renderSegment(project, files, { from, to, contentEnd, plug
   // Which part of each asset this segment needs; clips are re-pointed into that excerpt.
   const ranges = new Map();
   for (const t of project.tracks) for (const c of t.clips) {
-    if (c.start >= playEnd || c.start + c.duration <= from) continue;
+    if (c.start >= playEnd || c.start + c.duration <= fromQ) continue;
     const rt = c.rate || 1;
-    const s = c.loop ? c.offset : c.offset + Math.max(0, from - c.start) * rt, e = c.loop ? c.offset + c.loopLength : c.offset + Math.min(c.duration, playEnd - c.start) * rt;
+    const s = c.loop ? c.offset : c.offset + Math.max(0, fromQ - c.start) * rt, e = c.loop ? c.offset + c.loopLength : c.offset + Math.min(c.duration, playEnd - c.start) * rt;
     const r = ranges.get(c.assetId);
     ranges.set(c.assetId, r ? { s: Math.min(r.s, s), e: Math.max(r.e, e) } : { s, e });
   }
@@ -86,11 +94,12 @@ export async function renderSegment(project, files, { from, to, contentEnd, plug
     a.channels.forEach((ch, i) => b.copyToChannel(ch, i));
     irBuffers.set(id, b);
   }
-  await loadWorklets(ctx, WORKLET_PATH);
+  await loadWorklets(ctx, WORKLET_URL);
   const pluginPaths = Object.fromEntries(plugins.map((pl) => [pl.manifest.id, pl.path]));
-  await loadPluginModules(ctx, local, (id) => pluginPaths[id]);
-  buildProjectGraph(ctx, local, buffers, { from, to: playEnd, when: 0, irBuffers, exact: true });
+  await loadPluginModules(ctx, local, (id) => pathToFileURL(pluginPaths[id]).href);
+  buildProjectGraph(ctx, local, buffers, { from: fromQ, to: playEnd, when: 0, irBuffers, exact: true });
   const out = await ctx.startRendering();
   // Copy out of the native AudioBuffer: its memory can go away once it is collected.
-  return Array.from({ length: nch }, (_, c) => out.getChannelData(c).slice());
+  // Drop the quantum-alignment lead so the result starts exactly at `from`.
+  return Array.from({ length: nch }, (_, c) => out.getChannelData(c).slice(lead));
 }

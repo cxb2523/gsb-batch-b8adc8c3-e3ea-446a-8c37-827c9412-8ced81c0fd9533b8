@@ -105,6 +105,9 @@ export class Player extends EventTarget {
     // Every play/pause/stop bumps the token: a play() still waiting for audio to load
     // must not start playback after the user paused (or a newer play() took over).
     const token = ++this.token;
+    // Silence the old graph up front: while the new one loads, the previous settings
+    // (e.g. an effect that was just bypassed) must not keep sounding.
+    this.stopGraph();
     const ctx = this.ensureContext();
     if (ctx.state === 'suspended') await ctx.resume();
     await Promise.all([this.preload(), loadWorklets(ctx, '/js/engine/dsp-worklet.js'), loadPluginModules(ctx, this.project, (id) => `/api/plugins/${id}.js${getToken() ? `?token=${encodeURIComponent(getToken())}` : ''}`)]);
@@ -115,7 +118,6 @@ export class Player extends EventTarget {
       this.fold.connect(this.loudnessNode);
     }
     if (Math.abs(from - this.position) > 0.05 || !this.loudness) { this.loudnessNode.port.postMessage('reset'); this.loudness = null; }
-    this.stopGraph();
     if (this.loop.on && this.loop.end > this.loop.start && (from < this.loop.start || from >= this.loop.end)) from = this.loop.start;
     const to = this.loop.on && this.loop.end > this.loop.start ? this.loop.end : Infinity;
     this.startPos = from;

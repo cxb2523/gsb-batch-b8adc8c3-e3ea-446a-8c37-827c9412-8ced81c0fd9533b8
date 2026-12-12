@@ -397,22 +397,35 @@ export function automationAt(points, t, fallback) {
 }
 function scheduleAutomation(param, points, map, neutral, from, T, dbCurve = map(1) !== 1 && map === dbToGain) {
   if (!points?.length) { if (neutral !== null) param.value = neutral; return; }
-  param.setValueAtTime(map(automationAt(points, from, 0)), T(from));
-  // Volume ramps are done in dB space by subdividing long segments.
+  // The scheduled curve is piecewise linear (in AudioParam space) through these events.
+  // Long dB jumps are subdivided so the ramp follows the dB-space line; the subdivision
+  // grid is anchored to the automation points (absolute timeline), never to `from`, so a
+  // render or playback started mid-ramp schedules the identical curve as one from 0 —
+  // this is what keeps parallel export segments and mid-timeline playback sample-consistent.
+  const events = [];
   for (let i = 0; i < points.length; i++) {
     const b = points[i];
-    if (b.time <= from) continue;
     const a = i > 0 ? points[i - 1] : null;
     if (a && Math.abs(b.value - a.value) > 3 && dbCurve) {
-      const start = Math.max(a.time, from);
       const steps = Math.min(32, Math.ceil(Math.abs(b.value - a.value) / 2));
       for (let k = 1; k < steps; k++) {
-        const t = start + ((b.time - start) * k) / steps;
-        param.linearRampToValueAtTime(map(automationAt(points, t, 0)), T(t));
+        const t = a.time + ((b.time - a.time) * k) / steps;
+        events.push([t, map(automationAt(points, t, 0))]);
       }
     }
-    param.linearRampToValueAtTime(map(b.value), T(b.time));
+    events.push([b.time, map(b.value)]);
   }
+  // Value of the piecewise-linear curve at t (flat before the first and after the last point).
+  const curveAt = (t) => {
+    if (t <= events[0][0]) return events[0][1];
+    for (let i = 1; i < events.length; i++) {
+      const [t1, v1] = events[i];
+      if (t <= t1) { const [t0, v0] = events[i - 1]; return t1 === t0 ? v1 : v0 + ((t - t0) / (t1 - t0)) * (v1 - v0); }
+    }
+    return events[events.length - 1][1];
+  };
+  param.setValueAtTime(curveAt(from), T(from));
+  for (const [t, v] of events) if (t > from) param.linearRampToValueAtTime(v, T(t));
 }
 
 // Which parameters of an effect type can follow automation.
@@ -589,9 +602,16 @@ export function buildProjectGraph(ctx, project, buffers, { from = 0, to = Infini
       // Gain envelope: breakpoints at fade edges, all expressed as linear ramps.
       const occ = occludedSpans(track, clip);
       const gainAt = (x) => clipGainAt(clip, x) * (occ.length ? occlusionMask(occ, x) : 1);
-      const pts = [...envelopePoints(clip), ...occ.flatMap(([s, e]) => [s - EDGE, s, e, e + EDGE])].filter((x) => x >= startAt && x <= ce).sort((a, b) => a - b);
-      g.gain.setValueAtTime(gainAt(startAt), T(startAt));
-      for (const x of pts) g.gain.linearRampToValueAtTime(gainAt(x), T(x));
+      const pts = [...envelopePoints(clip), ...occ.flatMap(([s, e]) => [s - EDGE, s, e, e + EDGE])].filter((x) => x >= cs - EDGE && x <= ce).sort((a, b) => a - b);
+      // The rendered curve is piecewise linear through (x, gainAt(x)); a playback or export
+      // segment starting mid-clip must join that same curve, so evaluate the chord between
+      // the straddling breakpoints rather than the exact (curved) envelope value.
+      let gain0 = gainAt(startAt);
+      for (let i = 1; i < pts.length; i++) {
+        if (startAt > pts[i - 1] && startAt < pts[i]) { gain0 = gainAt(pts[i - 1]) + ((startAt - pts[i - 1]) / (pts[i] - pts[i - 1])) * (gainAt(pts[i]) - gainAt(pts[i - 1])); break; }
+      }
+      g.gain.setValueAtTime(gain0, T(startAt));
+      for (const x of pts) if (x > startAt) g.gain.linearRampToValueAtTime(gainAt(x), T(x));
       src.connect(g); g.connect(chain.input);
       if (buf) src.playbackRate.value = rate * speed;
       if (exactCopy) {
