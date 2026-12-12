@@ -16,7 +16,26 @@ import { CoordinateTransformer } from "./CoordinateTransformer";
 
 // Below this pinch distance (px) the scale factor is degenerate: two fingers
 // nearly on the same point would divide by ~0 and snap the zoom to its limit.
+// The guard applies to BOTH ends of the distance ratio, so a gesture that
+// closes to (nearly) zero and reopens cannot push the zoom to an extreme from
+// the tiny reciprocal either.
 const MIN_PINCH_DISTANCE = 1;
+
+/**
+ * Hooks a renderer uses to keep the gesture lifecycle in sync with its own
+ * machinery. Every method is optional. Supplied as the last
+ * {@link GestureProcessor} constructor argument; omit it for a standalone
+ * processor (tests, headless hosts).
+ */
+export interface GestureProcessorHooks {
+    /**
+     * Called before a gesture writes the camera, so an in-flight camera
+     * animation (programmatic `goCenter`/`goScale`/`fitBounds`) cannot keep
+     * animating the view after the user has grabbed it. Channel-scoped:
+     * panning interrupts move animations, zooming interrupts zoom animations.
+     */
+    onInterruptCamera?: (channel: "pan" | "zoom") => void;
+}
 
 /**
  * Normalized pointer input - renderer-agnostic format.
@@ -141,6 +160,7 @@ export class GestureProcessor {
         private transformer: CoordinateTransformer,
         private canvasBoundsGetter: () => CanvasBounds,
         private onCameraChange: () => void,
+        private hooks: GestureProcessorHooks = {},
     ) {}
 
     /**
@@ -291,6 +311,7 @@ export class GestureProcessor {
     };
 
     private panBy(dx: number, dy: number): boolean {
+        this.hooks.onInterruptCamera?.("pan");
         this.camera.pan(dx, dy);
         this.onCameraChange();
         return true;
@@ -299,6 +320,7 @@ export class GestureProcessor {
     private zoomBy(factor: number): boolean {
         const bounds = this.canvasBoundsGetter();
         const prevScale = this.camera.scale;
+        this.hooks.onInterruptCamera?.("zoom");
         this.camera.zoomByFactor(factor, bounds.width / 2, bounds.height / 2);
         // Keyboard zoom reports through onZoom only, exactly like the
         // programmatic zoomIn/zoomOut path. onWheel means "a wheel or pinch
@@ -385,6 +407,7 @@ export class GestureProcessor {
         if (dx !== 0 || dy !== 0) {
             this.shouldPreventClick = true;
         }
+        this.hooks.onInterruptCamera?.("pan");
         this.camera.pan(dx, dy);
         this.lastPos = { x: pointer.clientX, y: pointer.clientY };
         this.onCameraChange();
@@ -417,7 +440,10 @@ export class GestureProcessor {
         this.pointerDown = false;
         this.isDragging = false;
         this.isPinching = false;
+        // Drop every pinch reference: a later touch must rebase from its own
+        // distance and midpoint, never inherit the interrupted gesture's.
         this.lastPinchDistance = 0;
+        this.lastPinchCenter = { x: 0, y: 0 };
         this.shouldPreventClick = true;
         if (wasDown && pointer && this.onMouseUp) {
             const { coords, mouse, client } = this.processCoords(pointer);
@@ -430,10 +456,16 @@ export class GestureProcessor {
     handleTouchStart = (pointers: NormalizedPointer[]): void => {
         const eventHandlers = this.config.get().eventHandlers;
 
-        // Handle pinch-to-zoom (2 fingers)
+        // Handle pinch-to-zoom (2 fingers). Only while zoom is granted: with
+        // it off, two fingers must not enter pinch mode or poison the tap
+        // state of a later single-finger release — the gesture is simply
+        // ignored and any in-flight single-finger drag keeps owning the input.
         if (pointers.length === 2 && eventHandlers.zoom) {
             this.isPinching = true;
             this.isDragging = false;
+            // Keep the single-pointer press "open" (a pinch grew out of it):
+            // cancellation reports mouseUp through that press, and
+            // shouldPreventClick guarantees the eventual release never taps.
             this.shouldPreventClick = true;
             this.lastPinchDistance = this.getPointerDistance(pointers[0], pointers[1]);
             this.lastPinchCenter = this.getPointerCenter(pointers[0], pointers[1]);
@@ -441,10 +473,21 @@ export class GestureProcessor {
         }
 
         if (pointers.length !== 1) {
+            // A multi-finger contact the engine does not own (zoom disabled):
+            // it cannot be a tap. Suppress any click the matching touch-end
+            // might synthesize from a stale single-pointer press. An in-flight
+            // single-finger drag is left running so it keeps owning the input.
+            if (pointers.length > 1) {
+                this.shouldPreventClick = true;
+            }
             return;
         }
+
         const pointer = pointers[0];
 
+        // A fresh single contact starts a new press lifecycle, so any click
+        // suppression left by an earlier (ignored or canceled) multi-finger
+        // contact must not leak into this tap.
         this.pointerDown = true;
         this.shouldPreventClick = false;
 
@@ -470,15 +513,22 @@ export class GestureProcessor {
             const currentCenter = this.getPointerCenter(pointers[0], pointers[1]);
             const bounds = this.canvasBoundsGetter();
 
-            // Calculate zoom factor from pinch distance change
+            // Guard BOTH ends of the ratio. A previous distance under the
+            // threshold would divide by ~0 on reopen; a current distance under
+            // it would multiply by ~0 on close. Either way the scale factor is
+            // degenerate, so hold the scale at 1 (the midpoint translation
+            // below still runs) until both distances are usable again.
             const scaleFactor =
-                this.lastPinchDistance >= MIN_PINCH_DISTANCE ? currentDistance / this.lastPinchDistance : 1;
+                this.lastPinchDistance >= MIN_PINCH_DISTANCE && currentDistance >= MIN_PINCH_DISTANCE
+                    ? currentDistance / this.lastPinchDistance
+                    : 1;
 
             // Transform the previous pinch midpoint to the current one in a
             // single camera update, including bounds constraints. Center mode
             // deliberately ignores midpoint motion to keep its fixed anchor.
             const centerMode = this.config.get().eventHandlers.zoom === "center";
             const prevScale = this.camera.scale;
+            this.hooks.onInterruptCamera?.("zoom");
             if (centerMode) {
                 this.camera.zoomByFactor(scaleFactor, bounds.width / 2, bounds.height / 2);
             } else {
@@ -538,6 +588,7 @@ export class GestureProcessor {
         if (dx !== 0 || dy !== 0) {
             this.shouldPreventClick = true;
         }
+        this.hooks.onInterruptCamera?.("pan");
         this.camera.pan(dx, dy);
         this.lastPos = { x: pointer.clientX, y: pointer.clientY };
         this.onCameraChange();
@@ -551,9 +602,13 @@ export class GestureProcessor {
             return;
         }
 
-        // If we have 1 finger left after pinching, switch to drag mode
+        // If we have 1 finger left after pinching, switch to drag mode. The
+        // pinch references are dropped first so a later added finger rebases a
+        // fresh pinch instead of inheriting this gesture's distance/center.
         if (remainingPointers.length === 1 && this.isPinching) {
             this.isPinching = false;
+            this.lastPinchDistance = 0;
+            this.lastPinchCenter = { x: 0, y: 0 };
             if (this.config.get().eventHandlers.drag) {
                 this.isDragging = true;
                 const pointer = remainingPointers[0];
@@ -576,9 +631,12 @@ export class GestureProcessor {
             this.onClick(coords, mouse, client, { source: "pointer" });
         }
 
-        // All fingers lifted
+        // All fingers lifted: clear every gesture reference, including the
+        // pinch midpoint, so the next touch starts from a clean baseline.
         this.isDragging = false;
         this.isPinching = false;
+        this.lastPinchDistance = 0;
+        this.lastPinchCenter = { x: 0, y: 0 };
         this.shouldPreventClick = false;
     };
 
@@ -595,6 +653,7 @@ export class GestureProcessor {
                 ? { x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2 }
                 : { x: pointer.clientX, y: pointer.clientY };
         const prevScale = this.camera.scale;
+        this.hooks.onInterruptCamera?.("zoom");
         this.camera.zoom(anchor.x, anchor.y, deltaY, bounds);
         this.notifyWheel(pointer, deltaY, "wheel");
         // Scrolling on at a scale limit leaves the scale untouched: report it

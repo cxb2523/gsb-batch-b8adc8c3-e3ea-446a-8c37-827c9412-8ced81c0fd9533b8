@@ -230,7 +230,9 @@ larger on an axis, that axis locks with the bounds centered. `-Infinity` /
 a concurrent move + zoom works. `fitBounds` cancels both. Instant,
 reduced-motion and unchanged-value calls cancel too; invalid calls throw
 without cancelling. An interrupted run never fires its `onComplete`, also
-when the new call comes from inside `onCoordsChange`/`onZoom`. Reduced
+when the new call comes from inside `onCoordsChange`/`onZoom`. User gestures
+interrupt the same channels: drag/arrow-pan cancel the move, wheel/pinch/`+`/
+`-` cancel the zoom, so the view never keeps animating after a grab. Reduced
 motion and no `requestAnimationFrame` (server) make every call instant:
 
 | Call | `onZoom` | `onCoordsChange` | `onComplete` |

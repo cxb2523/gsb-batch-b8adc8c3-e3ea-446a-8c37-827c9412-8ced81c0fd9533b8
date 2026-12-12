@@ -25,6 +25,8 @@ const config = {
 
 In pointer mode, moving both fingers while pinching keeps the same world point beneath their midpoint, unless camera bounds constrain the result. Midpoint movement still pans at `minScale` or `maxScale`. Center mode ignores midpoint movement and keeps the viewport center anchored.
 
+When the two fingers close to within a pixel of each other, zooming pauses rather than dividing by the near-zero distance: the midpoint keeps following the fingers, and widening the gap again resumes zooming from the current scale instead of snapping to a limit. Pinch gestures are only recognized while `eventHandlers.zoom` is enabled; with it off, a second finger never starts a pinch, suppresses a tap, or interrupts a one-finger drag.
+
 ## Event Handlers
 
 Assign callbacks directly on the engine instance.

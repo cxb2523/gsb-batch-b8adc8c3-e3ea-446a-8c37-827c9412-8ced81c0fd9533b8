@@ -210,6 +210,19 @@ export class RendererSkia implements IRenderer<SkiaMount, SkImage> {
             () => {
                 this.onCameraChange?.();
             },
+            // A user grabbing the camera owns it: stop any programmatic
+            // camera animation so it cannot keep sliding the view after the
+            // gesture's own lifecycle has ended. Channel-scoped so, e.g., a
+            // wheel zoom does not interrupt an unrelated move animation.
+            {
+                onInterruptCamera: (channel) => {
+                    if (channel === "pan") {
+                        this.animationController.cancelMove();
+                    } else {
+                        this.animationController.cancelZoom();
+                    }
+                },
+            },
         );
 
         this.animationController = new AnimationController(

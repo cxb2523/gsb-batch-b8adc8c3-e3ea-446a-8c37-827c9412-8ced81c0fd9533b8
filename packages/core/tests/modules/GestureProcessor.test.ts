@@ -299,6 +299,94 @@ describe("GestureProcessor", () => {
             processor.handleTouchEnd([], createPointer(100, 100));
             expect(processor.onClick).toHaveBeenCalledTimes(2);
         });
+
+        it("resets the pinch midpoint so a later touch cannot reuse the old center", () => {
+            processor.handleTouchStart([createPointer(100, 100), createPointer(200, 100)]);
+            expect(processor.pinching).toBe(true);
+            processor.handleCancel(createPointer(100, 100));
+
+            // A fresh two-finger pinch rebases from its own start distance.
+            processor.handleTouchStart([createPointer(0, 0), createPointer(40, 0)]);
+            processor.handleTouchMove([createPointer(0, 0), createPointer(80, 0)]);
+            // factor 2 from the fresh 40px baseline, never a jump derived from
+            // the cancelled gesture's 100px distance.
+            expect(zoomByFactorMock).toHaveBeenLastCalledWith(2, 20, 0, 40, 0);
+        });
+    });
+
+    describe("gesture animation interruption", () => {
+        const withHooks = (onInterruptCamera: (channel: "pan" | "zoom") => void) =>
+            new GestureProcessor(mockCamera, config, transformer, () => canvasBounds, onCameraChange, {
+                onInterruptCamera,
+            });
+
+        it("interrupts a move animation on the first camera-writing mouse drag", () => {
+            const onInterruptCamera = vi.fn();
+            const hooked = withHooks(onInterruptCamera);
+            hooked.handlePointerDown(createPointer(100, 100, 100, 100));
+            // A press alone claims nothing: the animation keeps running until
+            // the gesture actually moves the camera.
+            expect(onInterruptCamera).not.toHaveBeenCalled();
+            hooked.handlePointerMove(createPointer(130, 110, 130, 110));
+            expect(onInterruptCamera).toHaveBeenLastCalledWith("pan");
+        });
+
+        it("interrupts a move animation on a single-finger touch drag", () => {
+            const onInterruptCamera = vi.fn();
+            const hooked = withHooks(onInterruptCamera);
+            hooked.handleTouchStart([createPointer(100, 100, 100, 100)]);
+            hooked.handleTouchMove([createPointer(120, 130, 120, 130)]);
+            expect(onInterruptCamera).toHaveBeenLastCalledWith("pan");
+        });
+
+        it("interrupts a zoom animation on wheel and pinch, on the zoom channel", () => {
+            const onInterruptCamera = vi.fn();
+            const hooked = withHooks(onInterruptCamera);
+            hooked.handleWheel(createPointer(100, 100), -50);
+            expect(onInterruptCamera).toHaveBeenLastCalledWith("zoom");
+
+            hooked.handleTouchStart([createPointer(100, 100, 100, 100), createPointer(200, 100, 200, 100)]);
+            hooked.handleTouchMove([createPointer(50, 100, 50, 100), createPointer(250, 100, 250, 100)]);
+            expect(onInterruptCamera).toHaveBeenLastCalledWith("zoom");
+        });
+
+        it("interrupts the matching channel on keyboard pan and zoom", () => {
+            const onInterruptCamera = vi.fn();
+            const hooked = withHooks(onInterruptCamera);
+            hooked.handleKeyDown({ key: "ArrowRight" });
+            expect(onInterruptCamera).toHaveBeenLastCalledWith("pan");
+            hooked.handleKeyDown({ key: "+" });
+            expect(onInterruptCamera).toHaveBeenLastCalledWith("zoom");
+        });
+
+        it("does not interrupt anything for hover, clicks or a disabled binding", () => {
+            const onInterruptCamera = vi.fn();
+            const hooked = withHooks(onInterruptCamera);
+            hooked.onClick = vi.fn();
+            hooked.handlePointerMove(createPointer(10, 10)); // hover only
+            hooked.handleClick(createPointer(10, 10));
+            expect(onInterruptCamera).not.toHaveBeenCalled();
+
+            const inert = new GestureProcessor(
+                mockCamera,
+                new Config({ scale: 1, size: { width: 800, height: 600 }, eventHandlers: {} }),
+                transformer,
+                () => canvasBounds,
+                onCameraChange,
+                { onInterruptCamera },
+            );
+            expect(inert.handleKeyDown({ key: "ArrowRight" })).toBe(false);
+            expect(onInterruptCamera).not.toHaveBeenCalled();
+        });
+
+        it("works with no hooks supplied (the pre-hooks constructor shape)", () => {
+            const bare = new GestureProcessor(mockCamera, config, transformer, () => canvasBounds, onCameraChange);
+            expect(() => {
+                bare.handlePointerDown(createPointer(100, 100));
+                bare.handlePointerMove(createPointer(130, 100, 130, 100));
+                bare.handleWheel(createPointer(100, 100), -50);
+            }).not.toThrow();
+        });
     });
 
     describe("handleWheel", () => {
@@ -594,6 +682,57 @@ describe("GestureProcessor", () => {
                 processor.handleTouchMove([createPointer(50, 50, 50, 50), createPointer(250, 250, 250, 250)]);
 
                 expect(zoomByFactorMock).toHaveBeenCalledWith(1, 100, 100, 150, 150);
+            });
+
+            it("holds the scale when a pinch closes to (near) zero distance instead of snapping to min scale", () => {
+                // A healthy 100px pinch closes to a sub-pixel contact. The raw
+                // ratio would be ~0.003 and slam the camera to its minimum
+                // scale; the two-sided guard keeps the factor at 1 while still
+                // translating the midpoint.
+                processor.handleTouchStart([createPointer(50, 100, 50, 100), createPointer(150, 100, 150, 100)]);
+                processor.handleTouchMove([createPointer(99.7, 100, 99.7, 100), createPointer(100, 100, 100, 100)]);
+
+                expect(zoomByFactorMock).toHaveBeenCalledWith(1, 100, 100, 99.85, 100);
+                // Reopening from the near-zero contact resumes from a clean
+                // baseline instead of exploding through the reciprocal: the
+                // first widening stays neutral until the distance is usable.
+                processor.handleTouchMove([createPointer(60, 100, 60, 100), createPointer(140, 100, 140, 100)]);
+                expect(zoomByFactorMock).toHaveBeenLastCalledWith(1, 99.85, 100, 100, 100);
+                processor.handleTouchMove([createPointer(20, 100, 20, 100), createPointer(180, 100, 180, 100)]);
+                expect(zoomByFactorMock).toHaveBeenLastCalledWith(2, 100, 100, 100, 100);
+            });
+
+            it("ignores a two-finger contact when zoom is disabled and keeps a later tap clickable", () => {
+                config.updateEventHandlers({ zoom: false });
+                processor.onClick = vi.fn();
+
+                // Two fingers with no zoom grant must not enter pinch mode or
+                // mark the gesture as click-suppressing.
+                processor.handleTouchStart([createPointer(100, 100), createPointer(200, 100)]);
+                expect(processor.pinching).toBe(false);
+                processor.handleTouchMove([createPointer(80, 100), createPointer(220, 100)]);
+                expect(zoomByFactorMock).not.toHaveBeenCalled();
+                // The ignored two-finger contact ends without a click: no
+                // single-finger press ever started, so there is nothing to tap.
+                processor.handleTouchEnd([], createPointer(100, 100));
+                expect(processor.onClick).not.toHaveBeenCalled();
+
+                // A subsequent clean single-finger tap still clicks exactly once.
+                processor.handleTouchStart([createPointer(100, 100)]);
+                processor.handleTouchEnd([], createPointer(100, 100));
+                expect(processor.onClick).toHaveBeenCalledTimes(1);
+            });
+
+            it("does not end an in-flight single-finger drag when an unowned second finger lands", () => {
+                config.updateEventHandlers({ zoom: false });
+                processor.handleTouchStart([createPointer(100, 100, 100, 100)]);
+                expect(processor.dragging).toBe(true);
+
+                processor.handleTouchStart([createPointer(100, 100), createPointer(200, 100)]);
+                expect(processor.pinching).toBe(false);
+                // The unowned second finger must neither start a pinch nor
+                // cancel the drag the first finger still owns.
+                expect(processor.dragging).toBe(true);
             });
         });
 

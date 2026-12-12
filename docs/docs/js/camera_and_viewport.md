@@ -26,6 +26,14 @@ Camera commands replace earlier work on the same channel:
 
 This also applies to zero-duration and reduced-motion commands and to setters that leave the current value unchanged. Invalid `setCenter`/`setScale` inputs throw before interrupting anything. Interrupted `goCenter` and `goScale` runs do not call their `onComplete` callback. You can issue a replacement command from `onCoordsChange` or `onZoom`; the interrupted frame will not resume the old animation afterward.
 
+User input interrupts animations on the same channels, so a gesture always owns the camera while it is running:
+
+- A drag (mouse, touch, or the arrow-key pan) cancels an in-flight move the moment it moves the camera.
+- A wheel notch, a pinch, or a `+`/`-` key press cancels an in-flight zoom before applying its own scale change.
+- The channels stay independent: zooming does not cancel a concurrent move, and panning does not cancel a concurrent zoom.
+
+The canceled animation never writes the camera again on a later frame, so the view stops where the gesture put it instead of gliding on toward the old target.
+
 ### Moving the Camera
 
 #### `goCenter(x, y, duration?)`

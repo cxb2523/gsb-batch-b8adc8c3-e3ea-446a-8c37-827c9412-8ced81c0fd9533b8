@@ -42,8 +42,14 @@ describe.each([
     }
 
     beforeEach(() => {
+        // Animation-driven render() frames paint through this stub, so it
+        // needs the handful of Canvas2D calls the draw pipeline touches.
         vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
             setTransform: vi.fn(),
+            clearRect: vi.fn(),
+            fillRect: vi.fn(),
+            save: vi.fn(),
+            restore: vi.fn(),
         } as unknown as CanvasRenderingContext2D);
         wrapper = document.createElement("div");
         canvas = document.createElement("canvas");
@@ -194,5 +200,60 @@ describe.each([
         expect(renderer.onClick).not.toHaveBeenCalled();
         expect(renderer.onCameraChange).not.toHaveBeenCalled();
         expect(camera.x).toBe(0);
+    });
+
+    it("stops an in-flight camera animation when the user grabs the view", () => {
+        let now = 0;
+        const frames = new Map<number, FrameRequestCallback>();
+        let nextId = 0;
+        vi.spyOn(performance, "now").mockImplementation(() => now);
+        vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+            const id = ++nextId;
+            frames.set(id, cb);
+            return id;
+        });
+        vi.stubGlobal("cancelAnimationFrame", (id: number) => {
+            frames.delete(id);
+        });
+        const advance = (time: number) => {
+            now = time;
+            for (const [id, cb] of [...frames]) {
+                if (frames.delete(id)) {
+                    cb(now);
+                }
+            }
+        };
+
+        // Both DOM renderers own an AnimationController; drive a glide the way
+        // engine.goCenter would, without needing the full engine in this rig.
+        // Painting is irrelevant to the camera-state assertions, so suppress
+        // render() — the WebGL backend's GL mock has no framebuffer methods.
+        vi.spyOn(renderer, "render").mockImplementation(() => {});
+        const animation = (
+            renderer as unknown as {
+                animationController: { animateMoveTo: (x: number, y: number, ms: number) => void };
+            }
+        ).animationController;
+        camera.setCenter({ x: 0, y: 0 }, 100, 100);
+        animation.animateMoveTo(50, 50, 1000);
+        advance(100);
+        const gliding = camera.getCenter(100, 100);
+        expect(gliding.x).toBeGreaterThan(0);
+
+        // A real DOM drag interrupts the glide through the renderer's own
+        // GestureProcessor -> AnimationController wiring.
+        mouse(canvas, "mousedown", 30, 40);
+        mouse(document.body, "mousemove", 60, 40);
+        const atGrab = camera.getCenter(100, 100);
+        expect(atGrab).not.toEqual(gliding);
+
+        // Frames past the original animation's end must not move the camera.
+        advance(500);
+        advance(1200);
+        expect(camera.getCenter(100, 100)).toEqual(atGrab);
+        expect(frames.size).toBe(0);
+
+        vi.unstubAllGlobals();
+        vi.restoreAllMocks();
     });
 });

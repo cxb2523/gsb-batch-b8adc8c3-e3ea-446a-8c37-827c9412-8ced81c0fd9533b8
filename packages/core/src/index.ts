@@ -55,6 +55,7 @@ export type {
     NormalizedKey,
     ProcessedCoords,
     CanvasBounds,
+    GestureProcessorHooks,
 } from "./modules/GestureProcessor";
 export { AnimationController } from "./modules/AnimationController";
 export { SpriteSheet } from "./modules/SpriteSheet";

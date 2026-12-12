@@ -231,4 +231,32 @@ describe("pinch camera geometry", () => {
         expect(camera.scale).toBe(2);
         expectAnchor(transformer, { x: 180, y: 140 }, world);
     });
+
+    it("does not snap to the minimum scale when a healthy pinch closes to a near-zero gap", () => {
+        const { camera, processor, pair } = createRig();
+        processor.handleTouchStart(pair(100, 100, 100));
+        // Fingers close to a 0.3px gap: a raw ratio would multiply the scale
+        // by 0.003 and clamp it straight to the 0.1 minimum.
+        processor.handleTouchMove(pair(100, 100, 0.3));
+        expect(camera.scale).toBe(1);
+
+        // The midpoint still tracks the gesture (pure translation), and
+        // widening the gap again zooms from the current scale rather than
+        // exploding through the reciprocal of the near-zero distance.
+        processor.handleTouchMove(pair(120, 100, 60));
+        expect(camera.scale).toBe(1);
+        processor.handleTouchMove(pair(120, 100, 120));
+        expect(camera.scale).toBe(2);
+    });
+
+    it("ignores a two-finger gesture entirely when zoom is disabled", () => {
+        const { camera, processor, pair, onZoom, onWheel } = createRig({ zoom: false });
+        processor.handleTouchStart(pair(100, 100, 100));
+        processor.handleTouchMove(pair(150, 100, 200));
+        expect(processor.pinching).toBe(false);
+        expect(camera.scale).toBe(1);
+        expect(camera.x).toBe(0.5);
+        expect(onZoom).not.toHaveBeenCalled();
+        expect(onWheel).not.toHaveBeenCalled();
+    });
 });

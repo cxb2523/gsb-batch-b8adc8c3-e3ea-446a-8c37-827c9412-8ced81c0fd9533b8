@@ -73,7 +73,12 @@ mouse outside the canvas: `onMouseLeave` fires but does not stop the drag,
 and `onMouseUp` still fires once on release (possibly outside the canvas).
 `touchcancel`, window blur, a lost button and teardown cancel the gesture
 without a click, release an active press once via `onMouseUp` and clear
-drag/pinch state. Only touches that started on the canvas count.
+drag/pinch state, including the pinch distance and midpoint, so the next
+touch never inherits them. A pinch closing to a near-zero finger gap holds
+the scale (the midpoint still pans) and resumes cleanly when reopened.
+Pinching needs `zoom` enabled: with it off a second finger neither starts a
+pinch, suppresses a later tap, nor interrupts a one-finger drag. Only touches
+that started on the canvas count.
 
 ## Camera callbacks
 
