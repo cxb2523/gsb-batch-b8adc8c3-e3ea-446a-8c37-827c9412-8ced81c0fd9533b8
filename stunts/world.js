@@ -21,6 +21,15 @@
       this.scene.add(this.hemi, this.sun, this.sun.target);
       this.classic = true; this.hemi.visible = this.sun.visible = false;
     }
+    // Release everything the GPU holds for an object made here (geometry, materials and their textures).
+    // Cached shape geometry is never passed in: it is shared and owned by the assets cache, so it is left alone.
+    disposeObject(o) {
+      if (!o) return;
+      o.traverse(c => {
+        if (c.geometry && !c.userData.cached) c.geometry.dispose();
+        if (c.material) for (const m of [].concat(c.material)) { for (const k in m) { const v = m[k]; if (v && v.isTexture) v.dispose(); } m.dispose(); }
+      });
+    }
     material() { return this.classic ? this.flat : this.lit; }
     setClassic(on) {
       this.classic = on;
@@ -29,13 +38,15 @@
     }
     meshFor(geo) {
       const THREE = T(), grp = new THREE.Group();
-      const m = new THREE.Mesh(geo.mesh, this.material()); m.userData.stunts = true; m.castShadow = m.receiveShadow = true; grp.add(m);
-      if (geo.lines) grp.add(new THREE.LineSegments(geo.lines, this.lineMat));
+      // geo comes from the assets' shape cache, shared by every track and car that uses the shape: mark its
+      // GPU objects as cached so disposeObject() never frees them while another scene still uses them
+      const m = new THREE.Mesh(geo.mesh, this.material()); m.userData.stunts = true; m.userData.cached = true; m.castShadow = m.receiveShadow = true; grp.add(m);
+      if (geo.lines) { const l = new THREE.LineSegments(geo.lines, this.lineMat); l.userData.cached = true; grp.add(l); }
       return grp;
     }
     buildTrack(trk) {
       const THREE = T();
-      if (this.track) this.scene.remove(this.track);
+      if (this.track) { this.scene.remove(this.track); this.disposeObject(this.track); this.track = null; }
       const S = root.StuntsTrack.buildScene(this.A.tables, trk);
       this.layout = S;
       const g = this.track = new THREE.Group();
@@ -66,7 +77,7 @@
     // strip sits on the original 320x200 screen.
     buildHorizon(H) {
       const THREE = T();
-      if (this.horizonMesh) this.scene.remove(this.horizonMesh);
+      if (this.horizonMesh) { this.scene.remove(this.horizonMesh); this.disposeObject(this.horizonMesh); this.horizonMesh = null; }
       const c = document.createElement('canvas'); c.width = H.w; c.height = H.h; c.getContext('2d').putImageData(H.img, 0, 0);
       const tex = new THREE.CanvasTexture(c); tex.magFilter = THREE.NearestFilter; tex.minFilter = THREE.NearestFilter;
       tex.wrapS = THREE.RepeatWrapping;
@@ -79,6 +90,13 @@
     }
     followCamera(cam) {
       if (this.horizonMesh) this.horizonMesh.position.set(cam.position.x, this.horizonMesh.userData.h / 2 - 2, cam.position.z);
+    }
+    // Remove a car model previously made by carModel: its own wheel materials and geometries are freed, while
+    // the shared body geometry from the assets' shape cache stays for other cars and tracks
+    removeCar(model) {
+      if (!model) return;
+      this.scene.remove(model);
+      this.disposeObject(model);
     }
     // A car model: body plus four wheel pivots that can steer and spin
     carModel(car, paint) {

@@ -10,11 +10,14 @@
   const SURF_ROAD = 0, SURF_DIRT = 1, SURF_ICE = 2, SURF_GRASS = 3;
 
   // Collision world: triangles in a uniform XZ grid, two-sided raycasts, plus the ground plane.
+  // Each track build gets a fresh instance (game.js load()), so a new track's car can never raycast a
+  // triangle or grid cell left from the previous track.
   class CollisionWorld {
-    constructor(cell = 6) { this.cell = cell; this.tris = []; this.grid = new Map(); this.groundSurf = SURF_GRASS; }
+    constructor(cell = 6) { this.cell = cell; this.tris = []; this.grid = new Map(); this.groundSurf = SURF_GRASS; this._seen = null; }
+    clear() { this.tris = []; this.grid.clear(); this._seen = null; }
     add(a, b, c, surf, guide) {
       const e1 = V.sub(b, a), e2 = V.sub(c, a), n = V.cross(e1, e2), l = V.len(n);
-      if (l < 1e-6) return;
+      if (l < 1e-6) return -1;
       const i = this.tris.length;
       this.tris.push({ a, e1, e2, n: V.scale(n, 1 / l), surf, guide });
       const xs = [a[0], b[0], c[0]], zs = [a[2], b[2], c[2]], s = this.cell;
@@ -23,8 +26,13 @@
       for (let x = x0; x <= x1; x++) for (let z = z0; z <= z1; z++) {
         const k = x * 73856093 ^ z * 19349663; let L = this.grid.get(k); if (!L) this.grid.set(k, L = []); L.push(i);
       }
+      return i;
     }
     raycast(o, d, maxT) {
+      // a corrupted origin or direction (a car placed outside every track, mid-switch) must not walk the
+      // grid with NaN cell keys or an infinite loop: nothing is hit, the ground check still applies
+      if (!Number.isFinite(o[0]) || !Number.isFinite(o[1]) || !Number.isFinite(o[2]) ||
+          !Number.isFinite(d[0]) || !Number.isFinite(d[1]) || !Number.isFinite(d[2]) || !(maxT > 0)) return null;
       let best = null;
       if (d[1] < -1e-6 && o[1] >= 0) { const t = -o[1] / d[1]; if (t <= maxT) best = { t, n: [0, 1, 0], surf: this.groundSurf }; }
       if (d[1] > 1e-6 && o[1] < 0) { const t = -o[1] / d[1]; if (t <= maxT) best = { t, n: [0, -1, 0], surf: this.groundSurf }; }

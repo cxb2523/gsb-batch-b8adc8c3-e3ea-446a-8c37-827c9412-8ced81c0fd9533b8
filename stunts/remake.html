@@ -29,6 +29,7 @@
 <div class="hud">
   <canvas class="dash" id="dash" hidden></canvas>
   <div class="bar">
+    <select id="trackSel" aria-label="Track"></select>
     <select id="carSel" aria-label="Car"></select>
     <button id="classic" aria-pressed="true">Classic flat colours</button>
     <button id="sound" aria-pressed="false">Sound off</button>
@@ -109,7 +110,29 @@
     try { name = StuntsData.cstr((await assets.loadCar(id)).info.gnam).trim() || id; } catch (e) { /* keep the id */ }
     $('carSel').add(new Option(name, id));
   }
-  $('carSel').addEventListener('change', async e => { e.target.blur(); await game.load('DEFAULT.TRK', e.target.value); });
+  // Every .TRK shipped with the game can be picked; the selection always names the track actually loaded,
+  // even when a load is still in flight
+  const TRACKS = ['DEFAULT.TRK', 'BERNIES.TRK', 'CHERRYS.TRK', 'HELENS.TRK', 'JOES.TRK', 'SKIDS.TRK'];
+  for (const t of TRACKS) $('trackSel').add(new Option(t.replace(/\.TRK$/i, ''), t));
+  // A switch in progress disables the selectors and ignores further change events, so repeated switches
+  // can never interleave two loads (game.load also keeps a generation guard of its own)
+  let switching = false;
+  const blurActive = () => { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); };
+  async function switchSession() {
+    if (switching) return;
+    const trackName = $('trackSel').value, carId = $('carSel').value;
+    switching = true; $('trackSel').disabled = $('carSel').disabled = true;
+    const msg = $('msg'); msg.textContent = 'Loading ' + trackName + ' / ' + carId + '…';
+    try {
+      await game.load(trackName, carId);
+      $('trackSel').value = game.trackName; $('carSel').value = game.carId;
+      msg.textContent = '';
+    } catch (e) {
+      msg.textContent = e.message; console.error(e);
+    } finally { switching = false; $('trackSel').disabled = $('carSel').disabled = false; }
+  }
+  $('carSel').addEventListener('change', () => { blurActive(); switchSession(); });
+  $('trackSel').addEventListener('change', () => { blurActive(); switchSession(); });
   $('classic').addEventListener('click', e => { const on = e.target.getAttribute('aria-pressed') !== 'true'; e.target.setAttribute('aria-pressed', on); world.setClassic(on); e.target.blur(); });
   await game.load('DEFAULT.TRK', 'COUN');
 
@@ -117,6 +140,8 @@
   (function loop(now) {
     requestAnimationFrame(loop);
     const dt = Math.min(0.05, (now - last) / 1000); last = now;
+    // a track/car load is async: skip the frame while the new session's car and model are not ready yet
+    if (!game.car || !game.model || !game.layout) return;
     game.update(dt);
     game.present(camera, dt);
     world.followCamera(camera);
@@ -125,5 +150,37 @@
     world.sun.position.set(p[0] - 60, p[1] + 140, p[2] + 50); world.sun.target.position.set(p[0], p[1], p[2]); world.sun.target.updateMatrixWorld();
     renderer.render(world.scene, camera);
   })(last);
+
+  // Self-check surface for headless tests: scene objects, GPU geometries/materials/textures and the sizes of
+  // the engine's per-session structures. After any number of track/car switches these must match a single
+  // fresh load (the shared shape cache in assets is the only thing allowed to grow, and only on new shapes).
+  window.__stuntsStats = () => {
+    let meshes = 0, groups = 0, lights = 0, geometries = 0, materials = 0, textures = 0;
+    const gset = new Set(), mset = new Set(), tset = new Set();
+    world.scene.traverse(o => {
+      if (o.isMesh) meshes++;
+      if (o.isGroup) groups++;
+      if (o.isLight) lights++;
+      if (o.geometry && !gset.has(o.geometry)) { gset.add(o.geometry); geometries++; }
+      for (const m of [].concat(o.material || [])) {
+        if (!m || mset.has(m)) continue; mset.add(m); materials++;
+        for (const k in m) { const v = m[k]; if (v && v.isTexture && !tset.has(v)) { tset.add(v); textures++; } }
+      }
+    });
+    return {
+      meshes, groups, lights, geometries, materials, textures,
+      trackChildren: world.track ? world.track.children.length : 0,
+      horizon: !!world.horizonMesh,
+      collisionTris: game.collision ? game.collision.tris.length : 0,
+      collisionGrid: game.collision ? game.collision.grid.size : 0,
+      tvCams: game.tvCams ? game.tvCams.length : 0,
+      roadTiles: game.roadTiles ? game.roadTiles.size : 0,
+      rec: game.rec.length, mode: game.mode, view: game.view,
+      safe: game.safe, start: game.startPos, tvCam: game.tvCam,
+      chase: game.chase, chaseDir: game.chaseDir, orbitA: game.orbitA,
+      carId: game.carId, trackName: game.trackName, loadGen: game.loadGen,
+      jsHeap: performance.memory ? performance.memory.usedJSHeapSize : null,
+    };
+  };
 })().catch(e => { document.getElementById('msg').textContent = e.message; console.error(e); });
 </script>

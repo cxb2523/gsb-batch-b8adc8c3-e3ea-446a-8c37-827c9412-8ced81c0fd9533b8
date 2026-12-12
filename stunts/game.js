@@ -50,14 +50,17 @@
         const ax = V.norm(V.sub(tf([1, 0, 0]), tf([0, 0, 0])));
         for (const q of LOOP_QUADS) {
           const t = q.map(tf), guide = { point: tf(q.centre), axis: ax };
-          W.add(t[0], t[1], t[2], surf, guide); W.add(t[0], t[2], t[3], surf, guide);
+          for (const tri of [[t[0], t[1], t[2]], [t[0], t[2], t[3]]]) { const ti = W.add(...tri, surf, guide); if (ti >= 0) W.tris[ti].src = p.shape; }
         }
         continue;
       }
       for (const pr of sh.prims) {
         if (pr.type < 3 || pr.type > 10) continue;
         const pts = pr.idx.map(i => tv[i]);
-        for (let i = 1; i < pts.length - 1; i++) { W.add(pts[0], pts[i], pts[i + 1], surf); W.tris[W.tris.length - 1].src = p.shape; }
+        for (let i = 1; i < pts.length - 1; i++) {
+          const ti = W.add(pts[0], pts[i], pts[i + 1], surf);
+          if (ti >= 0) W.tris[ti].src = p.shape;   // (degenerate triangles are skipped by add())
+        }
       }
     }
     return W;
@@ -67,12 +70,25 @@
     constructor(opts) {
       Object.assign(this, opts); // assets, world, renderer, camera, hud
       this.keys = new Set();
-      this.view = 'chase';
-      this.mode = 'drive';
-      this.replay = null;
+      this.loadGen = 0;          // (tracks or cars switched while an async load was in flight: only the newest load applies)
+      this.trackName = null; this.carId = null;
+      this.resetSessionState();
       addEventListener('keydown', e => this.onKey(e, true));
       addEventListener('keyup', e => this.onKey(e, false));
       addEventListener('blur', () => this.keys.clear());
+    }
+    // Everything that belongs to one race session, and must not survive a track or car switch, a restart or
+    // a replay. Camera easing, TV posts, the orbit angle, the safe point, replay/recording and all race timing
+    // start from nothing each time, so nothing of a previous session can steer, place or show the next one.
+    resetSessionState() {
+      this.view = 'chase';
+      this.mode = 'drive';
+      this.replay = null;
+      this.chase = null; this.chaseDir = null; this.orbitA = null; this.tvCam = null;
+      this.safe = null; this.startPos = null; this.startYaw = 0;
+      this.time = 0; this.acc = 0; this.count = 0; this.penalty = 0;
+      this.visited = new Set(); this.leftStart = false; this.crashTimer = 0; this.warned = false;
+      this.rec = []; this.wheelMap = null;
     }
     onKey(e, down) {
       if (e.target && /INPUT|SELECT/.test(e.target.tagName)) return;
@@ -84,22 +100,36 @@
       if (k === 'F2' || k === 'Digit2') { this.view = 'chase'; e.preventDefault(); }
       if (k === 'F3' || k === 'Digit3') { this.view = 'tv'; e.preventDefault(); }
       if (k === 'F4' || k === 'Digit4') { this.view = 'orbit'; e.preventDefault(); }
+      if (!this.car) return;   // (before the first load has finished there is no session to drive)
       if (k === 'KeyR' && this.mode === 'drive') this.recover();
       if (k === 'Enter' && this.mode === 'finished') this.startReplay();
       if (k === 'Enter' && this.mode === 'replay') this.restart();
-      if (k === 'KeyP' && this.mode === 'replay') this.replay.playing = !this.replay.playing;
+      if (k === 'KeyP' && this.mode === 'replay') this.toggleReplay();
+      if (k === 'KeyR' && this.mode === 'replay') this.replayToStart();
       if (k === 'Escape') this.restart();
     }
     async load(trackName, carId) {
+      // A switch asked for while another load is still fetching files: the older load's results are discarded
+      // when they arrive, so the scene, collision world and car can never be a mix of two tracks or cars
+      const gen = ++this.loadGen;
       const trk = await this.assets.loadTrack(trackName);
-      this.world.horizon = await this.assets.loadHorizon(trk.horizon);
+      if (gen !== this.loadGen) return;
+      const horizon = await this.assets.loadHorizon(trk.horizon);
+      if (gen !== this.loadGen) return;
+      this.trackName = trackName; this.carId = carId;
+      this.world.horizon = horizon;
       this.layout = this.world.buildTrack(trk);
+      // the collision world is rebuilt from this track's own shapes before the car is placed in it: no triangle
+      // of the previous track can remain for the new car to hit, and the old world is dropped for garbage collection
       this.collision = buildCollision(this.assets, this.layout);
       this.carData = await this.assets.loadCar(carId);
+      if (gen !== this.loadGen) return;
       try { this.dash = await this.assets.loadDash(carId); } catch (e) { this.dash = null; }
-      if (this.model) this.world.scene.remove(this.model);
+      if (gen !== this.loadGen) return;
+      // the previous car's model (its own wheel geometries and materials) is removed and freed; the body
+      // geometry comes from the shared assets cache and is not disposed
+      this.world.removeCar(this.model);
       this.model = this.world.carModel(this.carData, 0);
-      this.wheelMap = null;
       this.world.scene.add(this.model);
       this.car = new P.Car(this.carData.spec, this.collision);
       // track tiles for lap validation
@@ -108,25 +138,33 @@
       // TV cameras: beside every other track piece, raised above elevated road, offset to alternating sides
       this.tvCams = this.layout.place.filter(p => p.kind === 'track').filter((_, i) => i % 2 === 0)
         .map((p, i) => [p.x * S + (i & 1 ? 16 : -16), p.y * S + 9, -p.z * S + (i & 2 ? 16 : -16)]);
-      this.tvCam = null;
       this.restart();
     }
     restart() {
+      // Full reset to the current track's start line: safe point, timing, replay, recording, crash and every
+      // camera ease begin as for a freshly loaded session, so a restart never carries the last race's state
       const st = this.layout.start || { x: 15360, y: 0, z: 15360, rot: 0 };
-      this.startPos = [st.x * S, st.y * S + 0.5, -st.z * S];
-      this.startYaw = -st.rot * ANG;
-      this.car.reset(this.startPos, this.startYaw);
-      this.safe = { pos: this.startPos.slice(), yaw: this.startYaw, t: 0 };
-      this.time = 0; this.acc = 0; this.mode = 'countdown'; this.count = 3.2;
-      this.visited = new Set(); this.leftStart = false; this.crashTimer = 0;
-      this.rec = []; this.replay = null; this.penalty = 0;
+      const startPos = [st.x * S, st.y * S + 0.5, -st.z * S];
+      const startYaw = -st.rot * ANG;
+      const view = this.view;
+      this.resetSessionState();
+      this.view = view;
+      this.startPos = startPos; this.startYaw = startYaw;
+      this.car.reset(startPos, startYaw);
+      this.safe = { pos: startPos.slice(), yaw: startYaw, t: 0 };
+      this.mode = 'countdown'; this.count = 3.2;
       this.hud.msg('');
     }
     recover() {
+      // the safe point is always one of this session's, reset to the start line by restart() and load(): a
+      // recovery can never place the car where a previous race or track was
+      if (!this.safe) return;
       this.car.reset(this.safe.pos, this.safe.yaw);
       this.penalty += 3;
       this.hud.flash('+3 s recovery');
     }
+    // Pause/resume the replay without touching its position (the space bar / P key)
+    toggleReplay() { if (this.replay) this.replay.playing = !this.replay.playing; }
     input() {
       const k = this.keys, has = (...c) => c.some(x => k.has(x));
       let steer = (has('ArrowRight', 'KeyD') ? 1 : 0) - (has('ArrowLeft', 'KeyA') ? 1 : 0);
@@ -144,6 +182,8 @@
     }
     tile() { return [Math.floor(this.car.pos[0] / S / 1024), Math.floor(-this.car.pos[2] / S / 1024)]; }
     update(dt) {
+      // nothing to step until the first load has built the car, collision world and layout
+      if (!this.car || !this.layout) return;
       if (this.mode === 'replay') { this.updateReplay(dt); return; }
       if (this.mode === 'countdown') {
         this.count -= dt;
@@ -158,13 +198,14 @@
         this.acc -= DT;
       }
       if (driving) this.time += dt;
-      // record at 30 Hz for replays
-      if (this.mode !== 'countdown' && (this.rec.length === 0 || this.time - this.rec[this.rec.length - 1].t >= 1 / 30)) this.rec.push(this.snapshot());
+      // record at 30 Hz for replays, only while actually driving: a replay or the results screen must never
+      // append frames with non-monotonic times that would corrupt the recording's timeline
+      if (driving && (this.rec.length === 0 || this.time - this.rec[this.rec.length - 1].t >= 1 / 30)) this.rec.push(this.snapshot());
       if (this.car.crashed) {
         if (!this.crashTimer) { this.crashTimer = 2.2; this.hud.msg('CRASHED'); this.audio && this.audio.crash(); }
         this.crashTimer -= dt;
         if (this.crashTimer <= 0) { this.crashTimer = 0; this.recover(); this.hud.msg(''); }
-      } else if (driving) {
+      } else if (driving && this.safe) {
         const [c, r] = this.tile(), key = c + ',' + r;
         if (this.roadTiles.has(key)) this.visited.add(key);
         const up = Q.rotate(this.car.q, [0, 1, 0]);
@@ -195,24 +236,45 @@
       return { t: this.time, pos: this.car.pos.slice(), q: this.car.q.slice(), steer: this.car.steer, spin: this.car.wheels.map(w => w.spin), kmh: this.car.kmh, rpm: this.car.rpm, gear: this.car.gear, crashed: !!this.car.crashed };
     }
     startReplay() {
+      if (!this.rec.length) return;   // (nothing recorded: no empty replay to walk)
       this.mode = 'replay'; this.replay = { i: 0, t: 0, playing: true, speed: 1 };
       this.view = 'tv';
       this.hud.msg('');
     }
-    updateReplay(dt) {
+    // Jump the replay back to its first frame (the replay panel's rewind): the car takes the recorded
+    // start pose at once and playback carries on from there, with every index kept inside the recording
+    replayToStart() {
       const R = this.replay, rec = this.rec;
-      if (R.playing) R.t += dt * R.speed;
-      if (R.t > rec[rec.length - 1].t) R.t = 0;
-      while (R.i < rec.length - 2 && rec[R.i + 1].t < R.t) R.i++;
-      while (R.i > 0 && rec[R.i].t > R.t) R.i--;
-      const a = rec[R.i], b = rec[Math.min(R.i + 1, rec.length - 1)], k = b.t > a.t ? Math.min(1, (R.t - a.t) / (b.t - a.t)) : 0;
+      if (!R || rec.length < 2) return;
+      R.i = 0; R.t = rec[0].t;
+      this.applyReplayFrame(rec[0], rec[0], 0);
+      this.hud.replay(R.t, rec[rec.length - 1].t);
+    }
+    applyReplayFrame(a, b, k) {
       this.car.pos = V.lerp(a.pos, b.pos, k); this.car.q = Q.slerp(a.q, b.q, k); this.car.steer = a.steer;
       this.car.wheels.forEach((w, i) => w.spin = a.spin[i] + (b.spin[i] - a.spin[i]) * k);
       this.car.speed = a.kmh / 3.6; this.car.rpm = a.rpm; this.car.gear = a.gear;
-      this.hud.replay(R.t, rec[rec.length - 1].t);
+      this.car.crashed = a.crashed;
+    }
+    updateReplay(dt) {
+      const R = this.replay, rec = this.rec;
+      // a recording always holds at least the start-line snapshot; without it there is nothing to play
+      if (!R || rec.length < 2) { this.mode = 'drive'; this.replay = null; return; }
+      const last = rec.length - 1;
+      if (R.playing) R.t += dt * R.speed;
+      // reaching the end: hold the final frame (paused), rather than reading past the recording's end
+      if (R.t >= rec[last].t) { R.t = rec[last].t; R.playing = false; }
+      R.t = Math.max(rec[0].t, R.t);
+      while (R.i < last - 1 && rec[R.i + 1].t < R.t) R.i++;
+      while (R.i > 0 && rec[R.i].t > R.t) R.i--;
+      R.i = Math.max(0, Math.min(last - 1, R.i));   // (bounded whatever the clock and the key events did)
+      const a = rec[R.i], b = rec[Math.min(R.i + 1, last)], k = b.t > a.t ? Math.min(1, Math.max(0, (R.t - a.t) / (b.t - a.t))) : 0;
+      this.applyReplayFrame(a, b, k);
+      this.hud.replay(R.t, rec[last].t);
     }
     // Sync the car model and camera
     present(camera, dt) {
+      if (!this.car || !this.model) return;   // (mid-load: the page loop skips the frame instead)
       const car = this.car, m = this.model;
       m.position.set(...car.pos);
       m.quaternion.set(...car.q);
@@ -250,13 +312,17 @@
           const d = V.sub(target, c), L = V.len(d), h = this.collision.raycast(c, V.scale(d, 1 / L), L - 2.5);
           return !h;
         };
+        // only posts of this session's track are in tvCams; when none can see the car (or a track has no
+        // posts), a camera beside the car itself is used instead of an old track's post
         if (!this.tvCam || !sees(this.tvCam)) {
-          const sorted = this.tvCams.slice().sort((a, b) => V.len(V.sub(a, target)) - V.len(V.sub(b, target)));
+          const sorted = (this.tvCams || []).slice().sort((a, b) => V.len(V.sub(a, target)) - V.len(V.sub(b, target)));
           this.tvCam = sorted.slice(0, 12).find(sees) || V.add(target, [12, 8, 12]);
         }
         camera.position.set(...this.tvCam); camera.up.set(0, 1, 0); camera.lookAt(...V.add(car.pos, [0, 0.8, 0]));
       } else {
-        this.orbitA = (this.orbitA || 0) + dt * 0.25;
+        // the orbit starts behind the car's own heading after a restart or switch, not where it last stopped
+        if (this.orbitA == null) this.orbitA = Math.atan2(f[0], f[2]);
+        this.orbitA += dt * 0.25;
         camera.position.set(car.pos[0] + Math.cos(this.orbitA) * 16, car.pos[1] + 6, car.pos[2] + Math.sin(this.orbitA) * 16);
         camera.up.set(0, 1, 0); camera.lookAt(...car.pos);
       }
