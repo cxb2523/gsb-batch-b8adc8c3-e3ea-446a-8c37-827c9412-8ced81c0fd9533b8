@@ -154,6 +154,64 @@ export const audioChannels: ExtendedAudioQueueChannel[] = new Proxy(
 );
 
 /**
+ * Creates a fresh, empty channel with all callback collections initialized.
+ * Centralizing this keeps channel shape consistent across modules.
+ * @param volume - Initial channel volume (defaults to 1.0)
+ * @returns A new channel object
+ * @internal
+ */
+export const createChannel = (volume: number = 1.0): ExtendedAudioQueueChannel => {
+  return {
+    audioCompleteCallbacks: new Set(),
+    audioErrorCallbacks: new Set(),
+    audioPauseCallbacks: new Set(),
+    audioResumeCallbacks: new Set(),
+    audioStartCallbacks: new Set(),
+    isPaused: false,
+    progressCallbacks: new Map(),
+    queue: [],
+    queueChangeCallbacks: new Set(),
+    volume
+  };
+};
+
+/**
+ * Ensures that a channel exists at the given index, creating it if needed.
+ * @param channelNumber - Channel index to ensure
+ * @param volume - Initial volume for a newly created channel
+ * @returns The existing or newly created channel
+ * @internal
+ */
+export const ensureChannel = (
+  channelNumber: number,
+  volume: number = 1.0
+): ExtendedAudioQueueChannel => {
+  if (!audioChannels[channelNumber]) {
+    audioChannels[channelNumber] = createChannel(volume);
+  }
+  return audioChannels[channelNumber];
+};
+
+/**
+ * Grows the channels array so that every index up to and including
+ * `channelNumber` exists, filling gaps with fresh channels. This preserves the
+ * historical behaviour where addressing a high channel number materialises the
+ * lower ones as well.
+ * @param channelNumber - Highest channel index that must exist
+ * @internal
+ */
+export const ensureChannelsUpTo = (channelNumber: number): void => {
+  while (audioChannels.length <= channelNumber) {
+    audioChannels.push(createChannel());
+  }
+  for (let i: number = 0; i <= channelNumber; i++) {
+    if (!audioChannels[i]) {
+      audioChannels[i] = createChannel();
+    }
+  }
+};
+
+/**
  * Validates a channel number against MAX_CHANNELS limit
  * @param channelNumber - The channel number to validate
  * @throws Error if the channel number is invalid
@@ -251,18 +309,7 @@ export const onAudioProgress = (channelNumber: number, callback: ProgressCallbac
   validateChannelNumber(channelNumber);
 
   if (!audioChannels[channelNumber]) {
-    audioChannels[channelNumber] = {
-      audioCompleteCallbacks: new Set(),
-      audioErrorCallbacks: new Set(),
-      audioPauseCallbacks: new Set(),
-      audioResumeCallbacks: new Set(),
-      audioStartCallbacks: new Set(),
-      isPaused: false,
-      progressCallbacks: new Map(),
-      queue: [],
-      queueChangeCallbacks: new Set(),
-      volume: 1.0
-    };
+    audioChannels[channelNumber] = createChannel();
   }
 
   const channel: ExtendedAudioQueueChannel = audioChannels[channelNumber];
@@ -329,18 +376,7 @@ export const onQueueChange = (channelNumber: number, callback: QueueChangeCallba
   validateChannelNumber(channelNumber);
 
   if (!audioChannels[channelNumber]) {
-    audioChannels[channelNumber] = {
-      audioCompleteCallbacks: new Set(),
-      audioErrorCallbacks: new Set(),
-      audioPauseCallbacks: new Set(),
-      audioResumeCallbacks: new Set(),
-      audioStartCallbacks: new Set(),
-      isPaused: false,
-      progressCallbacks: new Map(),
-      queue: [],
-      queueChangeCallbacks: new Set(),
-      volume: 1.0
-    };
+    audioChannels[channelNumber] = createChannel();
   }
 
   const channel: ExtendedAudioQueueChannel = audioChannels[channelNumber];
@@ -384,18 +420,7 @@ export const onAudioStart = (channelNumber: number, callback: AudioStartCallback
   validateChannelNumber(channelNumber);
 
   if (!audioChannels[channelNumber]) {
-    audioChannels[channelNumber] = {
-      audioCompleteCallbacks: new Set(),
-      audioErrorCallbacks: new Set(),
-      audioPauseCallbacks: new Set(),
-      audioResumeCallbacks: new Set(),
-      audioStartCallbacks: new Set(),
-      isPaused: false,
-      progressCallbacks: new Map(),
-      queue: [],
-      queueChangeCallbacks: new Set(),
-      volume: 1.0
-    };
+    audioChannels[channelNumber] = createChannel();
   }
 
   const channel: ExtendedAudioQueueChannel = audioChannels[channelNumber];
@@ -425,18 +450,7 @@ export const onAudioComplete = (channelNumber: number, callback: AudioCompleteCa
   validateChannelNumber(channelNumber);
 
   if (!audioChannels[channelNumber]) {
-    audioChannels[channelNumber] = {
-      audioCompleteCallbacks: new Set(),
-      audioErrorCallbacks: new Set(),
-      audioPauseCallbacks: new Set(),
-      audioResumeCallbacks: new Set(),
-      audioStartCallbacks: new Set(),
-      isPaused: false,
-      progressCallbacks: new Map(),
-      queue: [],
-      queueChangeCallbacks: new Set(),
-      volume: 1.0
-    };
+    audioChannels[channelNumber] = createChannel();
   }
 
   const channel: ExtendedAudioQueueChannel = audioChannels[channelNumber];
@@ -464,18 +478,7 @@ export const onAudioPause = (channelNumber: number, callback: AudioPauseCallback
   validateChannelNumber(channelNumber);
 
   if (!audioChannels[channelNumber]) {
-    audioChannels[channelNumber] = {
-      audioCompleteCallbacks: new Set(),
-      audioErrorCallbacks: new Set(),
-      audioPauseCallbacks: new Set(),
-      audioResumeCallbacks: new Set(),
-      audioStartCallbacks: new Set(),
-      isPaused: false,
-      progressCallbacks: new Map(),
-      queue: [],
-      queueChangeCallbacks: new Set(),
-      volume: 1.0
-    };
+    audioChannels[channelNumber] = createChannel();
   }
 
   const channel: ExtendedAudioQueueChannel = audioChannels[channelNumber];
@@ -503,18 +506,7 @@ export const onAudioResume = (channelNumber: number, callback: AudioResumeCallba
   validateChannelNumber(channelNumber);
 
   if (!audioChannels[channelNumber]) {
-    audioChannels[channelNumber] = {
-      audioCompleteCallbacks: new Set(),
-      audioErrorCallbacks: new Set(),
-      audioPauseCallbacks: new Set(),
-      audioResumeCallbacks: new Set(),
-      audioStartCallbacks: new Set(),
-      isPaused: false,
-      progressCallbacks: new Map(),
-      queue: [],
-      queueChangeCallbacks: new Set(),
-      volume: 1.0
-    };
+    audioChannels[channelNumber] = createChannel();
   }
 
   const channel: ExtendedAudioQueueChannel = audioChannels[channelNumber];

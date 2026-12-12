@@ -11,7 +11,7 @@ import {
   TimerType,
   MAX_CHANNELS
 } from './types';
-import { audioChannels } from './info';
+import { audioChannels, createChannel } from './info';
 import {
   shouldUseWebAudio,
   getAudioContext,
@@ -229,18 +229,7 @@ export const setChannelVolume = async (
   }
 
   if (!audioChannels[channelNumber]) {
-    audioChannels[channelNumber] = {
-      audioCompleteCallbacks: new Set(),
-      audioErrorCallbacks: new Set(),
-      audioPauseCallbacks: new Set(),
-      audioResumeCallbacks: new Set(),
-      audioStartCallbacks: new Set(),
-      isPaused: false,
-      progressCallbacks: new Map(),
-      queue: [],
-      queueChangeCallbacks: new Set(),
-      volume: clampedVolume
-    };
+    audioChannels[channelNumber] = createChannel(clampedVolume);
     return;
   }
 
@@ -388,18 +377,7 @@ export const setVolumeDucking = (config: VolumeConfig): void => {
 
   // Ensure we have enough channels for the priority channel
   while (audioChannels.length <= priorityChannel) {
-    audioChannels.push({
-      audioCompleteCallbacks: new Set(),
-      audioErrorCallbacks: new Set(),
-      audioPauseCallbacks: new Set(),
-      audioResumeCallbacks: new Set(),
-      audioStartCallbacks: new Set(),
-      isPaused: false,
-      progressCallbacks: new Map(),
-      queue: [],
-      queueChangeCallbacks: new Set(),
-      volume: 1.0
-    });
+    audioChannels.push(createChannel());
   }
 };
 
@@ -609,6 +587,15 @@ export const cancelVolumeTransition = (channelNumber: number): void => {
     activeTransitions.delete(channelNumber);
     timerTypes.delete(channelNumber);
   }
+};
+
+/**
+ * Returns the number of channels with an active volume transition.
+ * Intended for leak assertions in tests.
+ * @internal
+ */
+export const getActiveTransitionCount = (): number => {
+  return activeTransitions.size;
 };
 
 /**

@@ -3,9 +3,10 @@
  */
 
 import { ExtendedAudioQueueChannel, AudioQueueOptions, MAX_CHANNELS, QueueConfig } from './types';
-import { audioChannels } from './info';
+import { audioChannels, ensureChannelsUpTo } from './info';
 import { extractFileName, validateAudioUrl } from './utils';
 import {
+  detachProgressTracking,
   emitQueueChange,
   emitAudioStart,
   emitAudioComplete,
@@ -21,6 +22,7 @@ import {
   restoreVolumeLevels
 } from './volume';
 import { setupAudioErrorHandling, handleAudioError } from './errors';
+import { bumpChannelEpoch, getChannelEpoch, isChannelEpochCurrent, runExclusive } from './lock';
 
 /**
  * Global queue configuration
@@ -32,73 +34,92 @@ let globalQueueConfig: QueueConfig = {
 };
 
 /**
- * Operation lock timeout in milliseconds
- */
-const OPERATION_LOCK_TIMEOUT: number = 100;
-
-/**
- * Acquires an operation lock for a channel to prevent race conditions
- * @param channelNumber - The channel number to lock
- * @param operationName - Name of the operation for debugging
- * @returns Promise that resolves when lock is acquired
+ * Tracks the audio element each channel is currently playing, together with a
+ * token identifying the active play "session" for that element. A session ends
+ * when the audio is stopped, replaced, cleared or the channel is destroyed, so
+ * that late `ended`/`play` callbacks from a removed element become no-ops.
  * @internal
  */
-const acquireChannelLock = async (channelNumber: number, operationName: string): Promise<void> => {
-  const channel: ExtendedAudioQueueChannel = audioChannels[channelNumber];
-  if (!channel) return;
+interface ActivePlayback {
+  audio: HTMLAudioElement;
+  session: symbol;
+}
 
-  const startTime: number = Date.now();
+const activePlaybackByChannel: Map<number, ActivePlayback> = new Map();
 
-  // Wait for any existing lock to be released
-  while (channel.isLocked) {
-    // Prevent infinite waiting with timeout
-    if (Date.now() - startTime > OPERATION_LOCK_TIMEOUT) {
-      // eslint-disable-next-line no-console
-      console.warn(
-        `Operation lock timeout for channel ${channelNumber} during ${operationName}. ` +
-          `Forcibly acquiring lock.`
-      );
-      break;
-    }
-
-    // Small delay to prevent tight polling
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-
-  channel.isLocked = true;
+/**
+ * Returns the session token for the channel's current playback, if any.
+ * @param channelNumber - Channel to inspect
+ * @returns The active session token, or undefined
+ * @internal
+ */
+const getActiveSession = (channelNumber: number): symbol | undefined => {
+  return activePlaybackByChannel.get(channelNumber)?.session;
 };
 
 /**
- * Releases an operation lock for a channel
- * @param channelNumber - The channel number to unlock
+ * Starts a new playback session for an audio element on a channel.
+ * @param channelNumber - Channel the audio is playing on
+ * @param audio - Audio element that is starting
+ * @returns The new session token
  * @internal
  */
-const releaseChannelLock = (channelNumber: number): void => {
-  const channel: ExtendedAudioQueueChannel = audioChannels[channelNumber];
-  if (channel) {
-    channel.isLocked = false;
-  }
+const startPlaybackSession = (channelNumber: number, audio: HTMLAudioElement): symbol => {
+  const session: symbol = Symbol('playback');
+  activePlaybackByChannel.set(channelNumber, { audio, session });
+  return session;
 };
 
 /**
- * Executes an operation with channel lock protection
- * @param channelNumber - The channel number to operate on
- * @param operationName - Name of the operation for debugging
- * @param operation - The operation to execute
- * @returns Promise that resolves with the operation result
+ * Ends the playback session for a channel, optionally only if it still matches
+ * the given session token.
+ * @param channelNumber - Channel to clear
+ * @param session - Only end the session if it matches this token
  * @internal
  */
-const withChannelLock = async <T>(
-  channelNumber: number,
-  operationName: string,
-  operation: () => Promise<T>
-): Promise<T> => {
-  try {
-    await acquireChannelLock(channelNumber, operationName);
-    return await operation();
-  } finally {
-    releaseChannelLock(channelNumber);
-  }
+const endPlaybackSession = (channelNumber: number, session?: symbol): void => {
+  const active: ActivePlayback | undefined = activePlaybackByChannel.get(channelNumber);
+  if (!active) return;
+  if (session !== undefined && active.session !== session) return;
+  activePlaybackByChannel.delete(channelNumber);
+};
+
+/**
+ * Detaches all event listeners attached by `playAudioQueue` to an audio element.
+ * The handlers are stored on the element so the exact same references are used
+ * for removal.
+ * @param audio - Audio element to detach playback listeners from
+ * @internal
+ */
+const detachPlaybackListeners = (audio: HTMLAudioElement): void => {
+  const stored = playbackListeners.get(audio);
+  if (!stored) return;
+
+  audio.removeEventListener('loadedmetadata', stored.handleLoadedMetadata);
+  audio.removeEventListener('play', stored.handlePlay);
+  audio.removeEventListener('ended', stored.handleEnded);
+  playbackListeners.delete(audio);
+};
+
+interface PlaybackListeners {
+  handleEnded: () => Promise<void>;
+  handleLoadedMetadata: () => void;
+  handlePlay: () => void;
+}
+
+const playbackListeners: WeakMap<HTMLAudioElement, PlaybackListeners> = new WeakMap();
+
+/**
+ * Checks that a channel still exists and has not been destroyed since the given
+ * epoch was captured.
+ * @param channelNumber - Channel to check
+ * @param epoch - Epoch captured at the start of the operation
+ * @returns The live channel, or null if it is gone/stale
+ * @internal
+ */
+const getLiveChannel = (channelNumber: number, epoch: number): ExtendedAudioQueueChannel | null => {
+  if (!isChannelEpochCurrent(channelNumber, epoch)) return null;
+  return audioChannels[channelNumber] ?? null;
 };
 
 /**
@@ -260,79 +281,79 @@ export const queueAudio = async (
     );
   }
 
-  // Ensure the channel exists
-  while (audioChannels.length <= channelNumber) {
-    audioChannels.push({
-      audioCompleteCallbacks: new Set(),
-      audioErrorCallbacks: new Set(),
-      audioPauseCallbacks: new Set(),
-      audioResumeCallbacks: new Set(),
-      audioStartCallbacks: new Set(),
-      isPaused: false,
-      progressCallbacks: new Map(),
-      queue: [],
-      queueChangeCallbacks: new Set(),
-      volume: 1.0
+  // Serialize all mutations of this channel's queue. Everything from the size
+  // check through enqueueing happens inside the critical section so concurrent
+  // enqueues can never observe or produce a partially updated queue.
+  return runExclusive(channelNumber, async () => {
+    const epoch: number = getChannelEpoch(channelNumber);
+
+    // Materialise the channel (and any lower gaps) to preserve historical
+    // indexing behaviour.
+    ensureChannelsUpTo(channelNumber);
+    const channel: ExtendedAudioQueueChannel = audioChannels[channelNumber];
+
+    // Check queue size limits before creating audio element
+    if (!checkQueueLimit(channel, channelNumber, options?.maxQueueSize)) {
+      throw new Error(`Queue size limit exceeded for channel ${channelNumber}`);
+    }
+
+    const audio: HTMLAudioElement = new Audio(validatedUrl);
+
+    // Set up comprehensive error handling
+    setupAudioErrorHandling(audio, channelNumber, validatedUrl, async (error: Error) => {
+      await handleAudioError(audio, channelNumber, validatedUrl, error);
     });
-  }
 
-  const channel: ExtendedAudioQueueChannel = audioChannels[channelNumber];
+    // Initialize Web Audio API support if needed
+    await initializeWebAudioForAudio(audio, channelNumber);
 
-  // Check queue size limits before creating audio element
-  if (!checkQueueLimit(channel, channelNumber, options?.maxQueueSize)) {
-    throw new Error(`Queue size limit exceeded for channel ${channelNumber}`);
-  }
+    // Abort if the channel was destroyed while we were awaiting setup: the
+    // destroyed channel must not be re-activated by this enqueue.
+    if (!getLiveChannel(channelNumber, epoch)) {
+      return;
+    }
 
-  const audio: HTMLAudioElement = new Audio(validatedUrl);
+    // Apply options if provided
+    if (options) {
+      if (typeof options.loop === 'boolean') {
+        audio.loop = options.loop;
+      }
+      if (typeof options.volume === 'number' && !isNaN(options.volume)) {
+        const clampedVolume = Math.max(0, Math.min(1, options.volume));
+        audio.volume = clampedVolume;
+        // Set channel volume to match the audio volume
+        channel.volume = clampedVolume;
+      }
+      // Set channel-specific queue limit if provided
+      if (typeof options.maxQueueSize === 'number') {
+        channel.maxQueueSize = options.maxQueueSize;
+      }
+    }
 
-  // Set up comprehensive error handling
-  setupAudioErrorHandling(audio, channelNumber, validatedUrl, async (error: Error) => {
-    await handleAudioError(audio, channelNumber, validatedUrl, error);
+    // Handle addToFront option
+    const shouldAddToFront = options?.addToFront;
+
+    // Add to queue based on addToFront option
+    if (shouldAddToFront && channel.queue.length > 0) {
+      // Insert after currently playing track (at index 1)
+      channel.queue.splice(1, 0, audio);
+    } else if (shouldAddToFront) {
+      // If queue is empty, add to front
+      channel.queue.unshift(audio);
+    } else {
+      // Add to back of queue
+      channel.queue.push(audio);
+    }
+
+    // Emit queue change event
+    emitQueueChange(channelNumber, audioChannels);
+
+    // Start playing if this is the first item and channel isn't paused
+    if (channel.queue.length === 1 && !channel.isPaused) {
+      // Await the audio setup to complete before resolving queueAudio
+      await playAudioQueueInternal(channelNumber);
+    }
   });
-
-  // Initialize Web Audio API support if needed
-  await initializeWebAudioForAudio(audio, channelNumber);
-
-  // Apply options if provided
-  if (options) {
-    if (typeof options.loop === 'boolean') {
-      audio.loop = options.loop;
-    }
-    if (typeof options.volume === 'number' && !isNaN(options.volume)) {
-      const clampedVolume = Math.max(0, Math.min(1, options.volume));
-      audio.volume = clampedVolume;
-      // Set channel volume to match the audio volume
-      channel.volume = clampedVolume;
-    }
-    // Set channel-specific queue limit if provided
-    if (typeof options.maxQueueSize === 'number') {
-      channel.maxQueueSize = options.maxQueueSize;
-    }
-  }
-
-  // Handle addToFront option
-  const shouldAddToFront = options?.addToFront;
-
-  // Add to queue based on addToFront option
-  if (shouldAddToFront && channel.queue.length > 0) {
-    // Insert after currently playing track (at index 1)
-    channel.queue.splice(1, 0, audio);
-  } else if (shouldAddToFront) {
-    // If queue is empty, add to front
-    channel.queue.unshift(audio);
-  } else {
-    // Add to back of queue
-    channel.queue.push(audio);
-  }
-
-  // Emit queue change event
-  emitQueueChange(channelNumber, audioChannels);
-
-  // Start playing if this is the first item and channel isn't paused
-  if (channel.queue.length === 1 && !channel.isPaused) {
-    // Await the audio setup to complete before resolving queueAudio
-    await playAudioQueue(channelNumber);
-  }
 };
 
 /**
@@ -367,11 +388,28 @@ export const queueAudioPriority = async (
  * ```
  */
 export const playAudioQueue = async (channelNumber: number): Promise<void> => {
+  return runExclusive(channelNumber, () => playAudioQueueInternal(channelNumber));
+};
+
+/**
+ * Plays the audio queue for a specific channel. Callers must already hold the
+ * channel's exclusive slot (or otherwise guarantee no concurrent mutation).
+ * @param channelNumber - The channel number to play
+ * @returns Promise that resolves when the audio starts playing (setup complete)
+ * @internal
+ */
+const playAudioQueueInternal = async (channelNumber: number): Promise<void> => {
+  const epoch: number = getChannelEpoch(channelNumber);
   const channel: ExtendedAudioQueueChannel = audioChannels[channelNumber];
 
   if (!channel || channel.queue.length === 0) return;
 
   const currentAudio: HTMLAudioElement = channel.queue[0];
+
+  // Make sure we never attach a second set of playback handlers to the same
+  // element (e.g. when replaying after a resume).
+  detachPlaybackListeners(currentAudio);
+  detachProgressTracking(currentAudio);
 
   // Apply channel volume with global volume multiplier if not already set
   if (currentAudio.volume === 1.0 && channel.volume !== undefined) {
@@ -384,15 +422,35 @@ export const playAudioQueue = async (channelNumber: number): Promise<void> => {
   // Apply volume ducking when audio starts
   await applyVolumeDucking(channelNumber);
 
+  // The channel may have been destroyed during the ducking transition.
+  if (!getLiveChannel(channelNumber, epoch)) {
+    detachProgressTracking(currentAudio);
+    return;
+  }
+
   return new Promise<void>((resolve) => {
+    // Session token identifying this particular playback of `currentAudio`.
+    // Any callback firing after the session ended is ignored so removed audio
+    // can never emit completion/progress or advance the queue.
+    const session: symbol = startPlaybackSession(channelNumber, currentAudio);
+    const isCurrentSession = (): boolean =>
+      getActiveSession(channelNumber) === session && channel.queue[0] === currentAudio;
+
     let hasStarted: boolean = false;
     let metadataLoaded: boolean = false;
     let playStarted: boolean = false;
     let setupComplete: boolean = false;
 
+    const finishSetup = (): void => {
+      if (!setupComplete) {
+        setupComplete = true;
+        resolve();
+      }
+    };
+
     // Check if we should fire onAudioStart (both conditions met)
     const tryFireAudioStart = (): void => {
-      if (!hasStarted && metadataLoaded && playStarted) {
+      if (!hasStarted && metadataLoaded && playStarted && isCurrentSession()) {
         hasStarted = true;
         emitAudioStart(
           channelNumber,
@@ -406,10 +464,7 @@ export const playAudioQueue = async (channelNumber: number): Promise<void> => {
         );
 
         // Resolve setup promise when audio start event is fired
-        if (!setupComplete) {
-          setupComplete = true;
-          resolve();
-        }
+        finishSetup();
       }
     };
 
@@ -427,41 +482,56 @@ export const playAudioQueue = async (channelNumber: number): Promise<void> => {
 
     // Event handler for when audio ends
     const handleEnded = async (): Promise<void> => {
-      emitAudioComplete(
-        channelNumber,
-        {
+      // Ignore events from audio that has already been stopped/removed.
+      if (!isCurrentSession()) return;
+
+      try {
+        emitAudioComplete(
           channelNumber,
-          fileName: extractFileName(currentAudio.src),
-          remainingInQueue: channel.queue.length - 1,
-          src: currentAudio.src
-        },
-        audioChannels
-      );
+          {
+            channelNumber,
+            fileName: extractFileName(currentAudio.src),
+            remainingInQueue: channel.queue.length - 1,
+            src: currentAudio.src
+          },
+          audioChannels
+        );
 
-      // Handle looping vs non-looping audio
-      if (currentAudio.loop) {
-        // For looping audio, keep in queue and try to restart playback
-        currentAudio.currentTime = 0;
-        try {
-          await currentAudio.play();
-        } catch (error) {
-          await handleAudioError(currentAudio, channelNumber, currentAudio.src, error as Error);
+        // Handle looping vs non-looping audio
+        if (currentAudio.loop) {
+          // For looping audio, keep in queue and try to restart playback
+          currentAudio.currentTime = 0;
+          try {
+            await currentAudio.play();
+          } catch (error) {
+            await handleAudioError(currentAudio, channelNumber, currentAudio.src, error as Error);
+          }
+        } else {
+          // For non-looping audio, remove from queue and play next
+          endPlaybackSession(channelNumber, session);
+          detachPlaybackListeners(currentAudio);
+          currentAudio.pause();
+          cleanupProgressTracking(currentAudio, channelNumber, audioChannels);
+          cleanupWebAudioForAudio(currentAudio, channelNumber);
+          if (channel.queue[0] === currentAudio) {
+            channel.queue.shift();
+          }
+          channel.isPaused = false; // Reset pause state
+
+          // Restore volume levels AFTER removing audio from queue
+          await restoreVolumeLevels(channelNumber);
+
+          // The channel may have been destroyed while restoring volumes.
+          if (!getLiveChannel(channelNumber, epoch)) return;
+
+          emitQueueChange(channelNumber, audioChannels);
+
+          // Play next audio immediately if there's more in queue
+          await playAudioQueueInternal(channelNumber);
         }
-      } else {
-        // For non-looping audio, remove from queue and play next
-        currentAudio.pause();
-        cleanupProgressTracking(currentAudio, channelNumber, audioChannels);
-        cleanupWebAudioForAudio(currentAudio, channelNumber);
-        channel.queue.shift();
-        channel.isPaused = false; // Reset pause state
-
-        // Restore volume levels AFTER removing audio from queue
-        await restoreVolumeLevels(channelNumber);
-
-        emitQueueChange(channelNumber, audioChannels);
-
-        // Play next audio immediately if there's more in queue
-        await playAudioQueue(channelNumber);
+      } finally {
+        // Never leave the setup promise unresolved when the handlers complete.
+        finishSetup();
       }
     };
 
@@ -469,6 +539,11 @@ export const playAudioQueue = async (channelNumber: number): Promise<void> => {
     currentAudio.addEventListener('loadedmetadata', handleLoadedMetadata);
     currentAudio.addEventListener('play', handlePlay);
     currentAudio.addEventListener('ended', handleEnded);
+    playbackListeners.set(currentAudio, {
+      handleEnded,
+      handleLoadedMetadata,
+      handlePlay
+    });
 
     // Check if metadata is already loaded (in case it loads before we add the listener)
     if (currentAudio.readyState >= 1) {
@@ -478,10 +553,7 @@ export const playAudioQueue = async (channelNumber: number): Promise<void> => {
     // Enhanced play with error handling
     currentAudio.play().catch(async (error: Error) => {
       await handleAudioError(currentAudio, channelNumber, currentAudio.src, error);
-      if (!setupComplete) {
-        setupComplete = true;
-        resolve(); // Resolve gracefully instead of rejecting
-      }
+      finishSetup(); // Resolve gracefully instead of rejecting
     });
   });
 };
@@ -496,9 +568,17 @@ export const playAudioQueue = async (channelNumber: number): Promise<void> => {
  * ```
  */
 export const stopCurrentAudioInChannel = async (channelNumber: number = 0): Promise<void> => {
-  const channel: ExtendedAudioQueueChannel = audioChannels[channelNumber];
-  if (channel && channel.queue.length > 0) {
+  return runExclusive(channelNumber, async () => {
+    const channel: ExtendedAudioQueueChannel = audioChannels[channelNumber];
+    if (!channel || channel.queue.length === 0) return;
+
+    const epoch: number = getChannelEpoch(channelNumber);
     const currentAudio: HTMLAudioElement = channel.queue[0];
+
+    // End the session first so callbacks from this element become no-ops even
+    // if events fire while we are awaiting volume restoration.
+    endPlaybackSession(channelNumber);
+    detachPlaybackListeners(currentAudio);
 
     emitAudioComplete(
       channelNumber,
@@ -513,20 +593,25 @@ export const stopCurrentAudioInChannel = async (channelNumber: number = 0): Prom
 
     currentAudio.pause();
     cleanupProgressTracking(currentAudio, channelNumber, audioChannels);
-    channel.queue.shift();
+    cleanupWebAudioForAudio(currentAudio, channelNumber);
+    if (channel.queue[0] === currentAudio) {
+      channel.queue.shift();
+    }
     channel.isPaused = false; // Reset pause state
+    delete channel.fadeState;
 
     // Restore volume levels AFTER removing from queue (so queue.length check works correctly)
     await restoreVolumeLevels(channelNumber);
+
+    if (!getLiveChannel(channelNumber, epoch)) return;
 
     emitQueueChange(channelNumber, audioChannels);
 
     // Start next audio immediately if there's more in queue
     if (channel.queue.length > 0) {
-      // eslint-disable-next-line no-console
-      playAudioQueue(channelNumber).catch(console.error);
+      await playAudioQueueInternal(channelNumber);
     }
-  }
+  });
 };
 
 /**
@@ -539,38 +624,58 @@ export const stopCurrentAudioInChannel = async (channelNumber: number = 0): Prom
  * ```
  */
 export const stopAllAudioInChannel = async (channelNumber: number = 0): Promise<void> => {
-  return withChannelLock(channelNumber, 'stopAllAudioInChannel', async () => {
+  return runExclusive(channelNumber, async () => {
     const channel: ExtendedAudioQueueChannel = audioChannels[channelNumber];
-    if (channel) {
-      if (channel.queue.length > 0) {
-        const currentAudio: HTMLAudioElement = channel.queue[0];
+    if (!channel) return;
 
-        emitAudioComplete(
+    const epoch: number = getChannelEpoch(channelNumber);
+
+    // Snapshot the queue so that cleanup is not affected by concurrent mutation.
+    const removing: HTMLAudioElement[] = channel.queue.slice();
+
+    if (removing.length > 0) {
+      const currentAudio: HTMLAudioElement = removing[0];
+
+      // Invalidate the playback session before emitting/awaiting anything.
+      endPlaybackSession(channelNumber);
+      detachPlaybackListeners(currentAudio);
+
+      emitAudioComplete(
+        channelNumber,
+        {
           channelNumber,
-          {
-            channelNumber,
-            fileName: extractFileName(currentAudio.src),
-            remainingInQueue: 0, // Will be 0 since we're clearing the queue
-            src: currentAudio.src
-          },
-          audioChannels
-        );
-
-        // Restore volume levels when stopping
-        await restoreVolumeLevels(channelNumber);
-
-        currentAudio.pause();
-        cleanupProgressTracking(currentAudio, channelNumber, audioChannels);
-      }
-      // Clean up all progress tracking for this channel
-      channel.queue.forEach((audio) =>
-        cleanupProgressTracking(audio, channelNumber, audioChannels)
+          fileName: extractFileName(currentAudio.src),
+          remainingInQueue: 0, // Will be 0 since we're clearing the queue
+          src: currentAudio.src
+        },
+        audioChannels
       );
-      channel.queue = [];
-      channel.isPaused = false; // Reset pause state
 
-      emitQueueChange(channelNumber, audioChannels);
+      // Restore volume levels when stopping
+      await restoreVolumeLevels(channelNumber);
+
+      currentAudio.pause();
     }
+
+    // Clean up all progress tracking for this channel
+    removing.forEach((audio) => {
+      detachPlaybackListeners(audio);
+      cleanupProgressTracking(audio, channelNumber, audioChannels);
+      cleanupWebAudioForAudio(audio, channelNumber);
+      if (audio !== removing[0]) {
+        audio.pause();
+      }
+    });
+
+    if (!getLiveChannel(channelNumber, epoch)) return;
+
+    // Splice out exactly the elements we cleaned up rather than replacing the
+    // array, so any element enqueued while we were awaiting is preserved.
+    channel.queue = channel.queue.filter((audio: HTMLAudioElement) => !removing.includes(audio));
+    channel.isPaused = false; // Reset pause state
+    delete channel.fadeState;
+
+    emitQueueChange(channelNumber, audioChannels);
   });
 };
 
@@ -599,72 +704,100 @@ export const stopAllAudio = async (): Promise<void> => {
  * ```
  */
 export const destroyChannel = async (channelNumber: number = 0): Promise<void> => {
-  const channel: ExtendedAudioQueueChannel = audioChannels[channelNumber];
-  if (!channel) return;
+  return runExclusive(channelNumber, async () => {
+    const channel: ExtendedAudioQueueChannel = audioChannels[channelNumber];
+    if (!channel) {
+      // Even for a missing channel, ensure stale bookkeeping is released and
+      // make sure any in-flight operation for this channel is invalidated.
+      bumpChannelEpoch(channelNumber);
+      endPlaybackSession(channelNumber);
+      cancelVolumeTransition(channelNumber);
+      return;
+    }
 
-  // Comprehensive cleanup of all audio elements in the queue
-  if (channel.queue && channel.queue.length > 0) {
-    channel.queue.forEach((audio: HTMLAudioElement) => {
-      // Properly clean up each audio element
-      const cleanAudio = audio;
-      cleanAudio.pause();
-      cleanAudio.currentTime = 0;
+    // Invalidate this channel's generation before doing anything else. Any
+    // operation that captured the previous epoch will abort instead of
+    // re-creating the channel or re-attaching subscriptions.
+    bumpChannelEpoch(channelNumber);
+
+    // Invalidate the current playback session so callbacks from queued audio
+    // become no-ops immediately.
+    endPlaybackSession(channelNumber);
+
+    // Snapshot the queue, then clear it before awaiting so a concurrent enqueue
+    // that starts after this point cannot be silently discarded.
+    const removing: HTMLAudioElement[] = channel.queue.slice();
+    channel.queue = [];
+
+    // Comprehensive cleanup of all audio elements in the queue
+    removing.forEach((audio: HTMLAudioElement) => {
+      detachPlaybackListeners(audio);
+      detachProgressTracking(audio);
+      audio.pause();
+      audio.currentTime = 0;
 
       // Remove all event listeners if possible
-      if (cleanAudio.parentNode) {
-        cleanAudio.parentNode.removeChild(cleanAudio);
+      if (audio.parentNode) {
+        audio.parentNode.removeChild(audio);
       }
 
       // Clean up audio attributes
-      cleanAudio.removeAttribute('src');
+      audio.removeAttribute('src');
 
       // Reset audio element state
-      if (cleanAudio.src) {
-        // Copy essential properties
-        cleanAudio.src = '';
+      if (audio.src) {
+        audio.src = '';
         try {
-          cleanAudio.load();
+          audio.load();
         } catch {
           // Ignore load errors in tests (jsdom limitation)
         }
       }
+
+      // Release Web Audio nodes for this element, if any
+      cleanupWebAudioForAudio(audio, channelNumber);
     });
-  }
 
-  // Stop all audio in the channel (this handles additional cleanup)
-  await stopAllAudioInChannel(channelNumber);
+    // Cancel any active volume transitions
+    cancelVolumeTransition(channelNumber);
 
-  // Cancel any active volume transitions
-  cancelVolumeTransition(channelNumber);
+    // Clear all callback sets completely
+    const callbackProperties = [
+      'audioCompleteCallbacks',
+      'audioErrorCallbacks',
+      'audioPauseCallbacks',
+      'audioResumeCallbacks',
+      'audioStartCallbacks',
+      'queueChangeCallbacks',
+      'progressCallbacks'
+    ] as const;
 
-  // Clear all callback sets completely
-  const callbackProperties = [
-    'audioCompleteCallbacks',
-    'audioErrorCallbacks',
-    'audioPauseCallbacks',
-    'audioResumeCallbacks',
-    'audioStartCallbacks',
-    'queueChangeCallbacks',
-    'progressCallbacks'
-  ] as const;
+    callbackProperties.forEach((prop) => {
+      if (channel[prop]) {
+        channel[prop].clear();
+      }
+    });
 
-  callbackProperties.forEach((prop) => {
-    if (channel[prop]) {
-      channel[prop].clear();
+    // Release Web Audio context/nodes held by the channel
+    if (channel.webAudioNodes) {
+      channel.webAudioNodes.clear();
+      channel.webAudioNodes = undefined;
     }
+    channel.webAudioContext = undefined;
+
+    // Remove optional channel configuration
+    delete channel.fadeState;
+    delete channel.retryConfig;
+    delete channel.maxQueueSize;
+    delete channel.isLocked;
+
+    // Reset required properties to clean state
+    channel.isPaused = false;
+    channel.volume = 1.0;
+
+    // Remove the channel completely
+    delete audioChannels[channelNumber];
   });
-
-  // Remove optional channel configuration
-  delete channel.fadeState;
-  delete channel.retryConfig;
-
-  // Reset required properties to clean state
-  channel.isPaused = false;
-  channel.volume = 1.0;
-  channel.queue = [];
-
-  // Remove the channel completely
-  delete audioChannels[channelNumber];
 };
 
 /**

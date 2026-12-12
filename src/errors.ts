@@ -11,7 +11,7 @@ import {
   ExtendedAudioQueueChannel,
   MAX_CHANNELS
 } from './types';
-import { audioChannels } from './info';
+import { audioChannels, createChannel } from './info';
 import { extractFileName } from './utils';
 
 let globalRetryConfig: RetryConfig = {
@@ -60,18 +60,7 @@ export const onAudioError = (channelNumber: number = 0, callback: AudioErrorCall
 
   // Ensure channel exists (now safe because we validated the limit above)
   while (audioChannels.length <= channelNumber) {
-    audioChannels.push({
-      audioCompleteCallbacks: new Set(),
-      audioErrorCallbacks: new Set(),
-      audioPauseCallbacks: new Set(),
-      audioResumeCallbacks: new Set(),
-      audioStartCallbacks: new Set(),
-      isPaused: false,
-      progressCallbacks: new Map(),
-      queue: [],
-      queueChangeCallbacks: new Set(),
-      volume: 1.0
-    });
+    audioChannels.push(createChannel());
   }
 
   const channel: ExtendedAudioQueueChannel = audioChannels[channelNumber];

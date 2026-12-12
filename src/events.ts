@@ -157,6 +157,47 @@ export const emitAudioResume = (
 // Store listener functions for cleanup
 const progressListeners: WeakMap<HTMLAudioElement, () => void> = new WeakMap();
 
+// Mirror of the keys stored in progressListeners, used for leak accounting.
+const trackedAudio: Set<HTMLAudioElement> = new Set();
+
+/**
+ * Returns the number of audio elements that currently have progress listeners
+ * attached. Intended for leak assertions in tests.
+ * @internal
+ */
+export const getProgressTrackingCount = (): number => {
+  return trackedAudio.size;
+};
+
+/**
+ * Checks whether progress tracking is currently active for an audio element.
+ * @param audio - Audio element to check
+ * @returns True if progress listeners are attached
+ * @internal
+ */
+export const isProgressTrackingActive = (audio: HTMLAudioElement): boolean => {
+  return progressListeners.has(audio);
+};
+
+/**
+ * Removes every progress listener attached to an audio element, regardless of
+ * which channel (if any) still references it. Safe to call more than once.
+ * @param audio - Audio element to detach listeners from
+ * @internal
+ */
+export const detachProgressTracking = (audio: HTMLAudioElement): void => {
+  const updateProgress: (() => void) | undefined = progressListeners.get(audio);
+  if (!updateProgress) return;
+
+  audio.removeEventListener('timeupdate', updateProgress);
+  audio.removeEventListener('loadedmetadata', updateProgress);
+  audio.removeEventListener('play', updateProgress);
+  audio.removeEventListener('pause', updateProgress);
+  audio.removeEventListener('ended', updateProgress);
+  progressListeners.delete(audio);
+  trackedAudio.delete(audio);
+};
+
 /**
  * Sets up comprehensive progress tracking for an audio element
  * @param audio - The HTML audio element to track
@@ -184,11 +225,16 @@ export const setupProgressTracking = (
   if (progressListeners.has(audio)) return;
 
   const updateProgress = (): void => {
+    // If the channel has been destroyed, or the audio is no longer part of the
+    // queue, stop reporting: removed audio must never drive the UI again.
+    const liveChannel: ExtendedAudioQueueChannel = audioChannels[channelNumber];
+    if (!liveChannel?.queue.includes(audio)) return;
+
     // Get callbacks for this specific audio element AND the channel-wide callbacks
     const audioCallbacks: Set<ProgressCallback> =
-      channel.progressCallbacks?.get(audio) ?? new Set();
+      liveChannel.progressCallbacks?.get(audio) ?? new Set();
     const channelCallbacks: Set<ProgressCallback> =
-      channel.progressCallbacks?.get(GLOBAL_PROGRESS_KEY) ?? new Set();
+      liveChannel.progressCallbacks?.get(GLOBAL_PROGRESS_KEY) ?? new Set();
 
     // Combine both sets of callbacks
     const allCallbacks: Set<ProgressCallback> = new Set([...audioCallbacks, ...channelCallbacks]);
@@ -210,6 +256,7 @@ export const setupProgressTracking = (
 
   // Store the listener function for cleanup
   progressListeners.set(audio, updateProgress);
+  trackedAudio.add(audio);
 
   // Set up comprehensive event listeners for progress tracking
   audio.addEventListener('timeupdate', updateProgress);
@@ -234,19 +281,12 @@ export const cleanupProgressTracking = (
   channelNumber: number,
   audioChannels: ExtendedAudioQueueChannel[]
 ): void => {
+  // Detach the DOM listeners first: this must happen even if the channel has
+  // already been destroyed, otherwise removed audio keeps emitting progress.
+  detachProgressTracking(audio);
+
   const channel: ExtendedAudioQueueChannel = audioChannels[channelNumber];
   if (!channel?.progressCallbacks) return;
-
-  // Remove event listeners
-  const updateProgress: (() => void) | undefined = progressListeners.get(audio);
-  if (updateProgress) {
-    audio.removeEventListener('timeupdate', updateProgress);
-    audio.removeEventListener('loadedmetadata', updateProgress);
-    audio.removeEventListener('play', updateProgress);
-    audio.removeEventListener('pause', updateProgress);
-    audio.removeEventListener('ended', updateProgress);
-    progressListeners.delete(audio);
-  }
 
   channel.progressCallbacks.delete(audio);
 };

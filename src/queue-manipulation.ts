@@ -13,6 +13,7 @@ import { audioChannels } from './info';
 import { emitQueueChange } from './events';
 import { cleanupProgressTracking } from './events';
 import { createQueueSnapshot, getAudioInfoFromElement } from './utils';
+import { getChannelEpoch, isChannelEpochCurrent, runExclusive } from './lock';
 
 /**
  * Removes a specific item from the queue by its slot number (0-based index)
@@ -37,48 +38,50 @@ export const removeQueuedItem = async (
   queuedSlotNumber: number,
   channelNumber: number = 0
 ): Promise<QueueManipulationResult> => {
-  const channel: ExtendedAudioQueueChannel = audioChannels[channelNumber];
+  return runExclusive(channelNumber, async () => {
+    const channel: ExtendedAudioQueueChannel = audioChannels[channelNumber];
 
-  if (!channel) {
+    if (!channel) {
+      return {
+        error: `Channel ${channelNumber} does not exist`,
+        success: false
+      };
+    }
+
+    if (queuedSlotNumber < 0 || queuedSlotNumber >= channel.queue.length) {
+      return {
+        error:
+          `Invalid slot number ${queuedSlotNumber}. Queue has ${channel.queue.length} items ` +
+          `(indices 0-${channel.queue.length - 1})`,
+        success: false
+      };
+    }
+
+    if (queuedSlotNumber === 0) {
+      return {
+        error:
+          'Cannot remove currently playing item (index 0). ' +
+          'Use stopCurrentAudioInChannel() instead',
+        success: false
+      };
+    }
+
+    // Remove the audio element from the queue
+    const removedAudio: HTMLAudioElement = channel.queue.splice(queuedSlotNumber, 1)[0];
+
+    // Clean up any progress tracking for the removed audio
+    cleanupProgressTracking(removedAudio, channelNumber, audioChannels);
+
+    // Emit queue change event
+    emitQueueChange(channelNumber, audioChannels);
+
+    const updatedQueue: QueueSnapshot | null = createQueueSnapshot(channelNumber, audioChannels);
+
     return {
-      error: `Channel ${channelNumber} does not exist`,
-      success: false
+      success: true,
+      updatedQueue: updatedQueue ?? undefined
     };
-  }
-
-  if (queuedSlotNumber < 0 || queuedSlotNumber >= channel.queue.length) {
-    return {
-      error:
-        `Invalid slot number ${queuedSlotNumber}. Queue has ${channel.queue.length} items ` +
-        `(indices 0-${channel.queue.length - 1})`,
-      success: false
-    };
-  }
-
-  if (queuedSlotNumber === 0) {
-    return {
-      error:
-        'Cannot remove currently playing item (index 0). ' +
-        'Use stopCurrentAudioInChannel() instead',
-      success: false
-    };
-  }
-
-  // Remove the audio element from the queue
-  const removedAudio: HTMLAudioElement = channel.queue.splice(queuedSlotNumber, 1)[0];
-
-  // Clean up any progress tracking for the removed audio
-  cleanupProgressTracking(removedAudio, channelNumber, audioChannels);
-
-  // Emit queue change event
-  emitQueueChange(channelNumber, audioChannels);
-
-  const updatedQueue: QueueSnapshot | null = createQueueSnapshot(channelNumber, audioChannels);
-
-  return {
-    success: true,
-    updatedQueue: updatedQueue ?? undefined
-  };
+  });
 };
 
 /**
@@ -106,74 +109,77 @@ export const reorderQueue = async (
   newQueuedSlotNumber: number,
   channelNumber: number = 0
 ): Promise<QueueManipulationResult> => {
-  const channel: ExtendedAudioQueueChannel = audioChannels[channelNumber];
+  return runExclusive(channelNumber, async () => {
+    const channel: ExtendedAudioQueueChannel = audioChannels[channelNumber];
 
-  if (!channel) {
-    return {
-      error: `Channel ${channelNumber} does not exist`,
-      success: false
-    };
-  }
+    if (!channel) {
+      return {
+        error: `Channel ${channelNumber} does not exist`,
+        success: false
+      };
+    }
 
-  if (currentQueuedSlotNumber < 0 || currentQueuedSlotNumber >= channel.queue.length) {
-    return {
-      error:
-        `Invalid current slot number ${currentQueuedSlotNumber}. Queue has ` +
-        `${channel.queue.length} items (indices 0-${channel.queue.length - 1})`,
-      success: false
-    };
-  }
+    if (currentQueuedSlotNumber < 0 || currentQueuedSlotNumber >= channel.queue.length) {
+      return {
+        error:
+          `Invalid current slot number ${currentQueuedSlotNumber}. Queue has ` +
+          `${channel.queue.length} items (indices 0-${channel.queue.length - 1})`,
+        success: false
+      };
+    }
 
-  if (newQueuedSlotNumber < 0 || newQueuedSlotNumber >= channel.queue.length) {
-    return {
-      error:
-        `Invalid new slot number ${newQueuedSlotNumber}. Queue has ` +
-        `${channel.queue.length} items (indices 0-${channel.queue.length - 1})`,
-      success: false
-    };
-  }
+    if (newQueuedSlotNumber < 0 || newQueuedSlotNumber >= channel.queue.length) {
+      return {
+        error:
+          `Invalid new slot number ${newQueuedSlotNumber}. Queue has ` +
+          `${channel.queue.length} items (indices 0-${channel.queue.length - 1})`,
+        success: false
+      };
+    }
 
-  if (currentQueuedSlotNumber === 0) {
-    return {
-      error:
-        'Cannot reorder currently playing item (index 0). ' + 'Stop current audio first if needed',
-      success: false
-    };
-  }
+    if (currentQueuedSlotNumber === 0) {
+      return {
+        error:
+          'Cannot reorder currently playing item (index 0). ' +
+          'Stop current audio first if needed',
+        success: false
+      };
+    }
 
-  if (newQueuedSlotNumber === 0) {
-    return {
-      error:
-        'Cannot move item to currently playing position (index 0). ' +
-        'Use queueAudioPriority() to add items to front of queue',
-      success: false
-    };
-  }
+    if (newQueuedSlotNumber === 0) {
+      return {
+        error:
+          'Cannot move item to currently playing position (index 0). ' +
+          'Use queueAudioPriority() to add items to front of queue',
+        success: false
+      };
+    }
 
-  if (currentQueuedSlotNumber === newQueuedSlotNumber) {
-    // No change needed, but return success
+    if (currentQueuedSlotNumber === newQueuedSlotNumber) {
+      // No change needed, but return success
+      const updatedQueue: QueueSnapshot | null = createQueueSnapshot(channelNumber, audioChannels);
+      return {
+        success: true,
+        updatedQueue: updatedQueue ?? undefined
+      };
+    }
+
+    // Remove the item from its current position
+    const audioToMove: HTMLAudioElement = channel.queue.splice(currentQueuedSlotNumber, 1)[0];
+
+    // Insert it at the new position
+    channel.queue.splice(newQueuedSlotNumber, 0, audioToMove);
+
+    // Emit queue change event
+    emitQueueChange(channelNumber, audioChannels);
+
     const updatedQueue: QueueSnapshot | null = createQueueSnapshot(channelNumber, audioChannels);
+
     return {
       success: true,
       updatedQueue: updatedQueue ?? undefined
     };
-  }
-
-  // Remove the item from its current position
-  const audioToMove: HTMLAudioElement = channel.queue.splice(currentQueuedSlotNumber, 1)[0];
-
-  // Insert it at the new position
-  channel.queue.splice(newQueuedSlotNumber, 0, audioToMove);
-
-  // Emit queue change event
-  emitQueueChange(channelNumber, audioChannels);
-
-  const updatedQueue: QueueSnapshot | null = createQueueSnapshot(channelNumber, audioChannels);
-
-  return {
-    success: true,
-    updatedQueue: updatedQueue ?? undefined
-  };
+  });
 };
 
 /**
@@ -193,50 +199,68 @@ export const reorderQueue = async (
 export const clearQueueAfterCurrent = async (
   channelNumber: number = 0
 ): Promise<QueueManipulationResult> => {
-  const channel: ExtendedAudioQueueChannel = audioChannels[channelNumber];
+  return runExclusive(channelNumber, async () => {
+    const epoch: number = getChannelEpoch(channelNumber);
+    const channel: ExtendedAudioQueueChannel = audioChannels[channelNumber];
 
-  if (!channel) {
-    // For empty/non-existent channels, we can consider this a successful no-op
-    // since there's nothing to clear anyway
-    return {
-      success: true,
-      updatedQueue: {
-        channelNumber,
-        currentIndex: -1,
-        isPaused: false,
-        items: [],
-        totalItems: 0,
-        volume: 1.0
-      }
-    };
-  }
+    if (!channel) {
+      // For empty/non-existent channels, we can consider this a successful no-op
+      // since there's nothing to clear anyway
+      return {
+        success: true,
+        updatedQueue: {
+          channelNumber,
+          currentIndex: -1,
+          isPaused: false,
+          items: [],
+          totalItems: 0,
+          volume: 1.0
+        }
+      };
+    }
 
-  if (channel.queue.length <= 1) {
-    // Nothing to clear - either empty queue or only current audio
+    if (channel.queue.length <= 1) {
+      // Nothing to clear - either empty queue or only current audio
+      const updatedQueue: QueueSnapshot | null = createQueueSnapshot(channelNumber, audioChannels);
+      return {
+        success: true,
+        updatedQueue: updatedQueue ?? undefined
+      };
+    }
+
+    // Remove everything after the currently playing item, cleaning up each
+    // removed element so it can never report progress or completion again.
+    const removed: HTMLAudioElement[] = channel.queue.slice(1);
+    channel.queue = channel.queue.slice(0, 1);
+
+    removed.forEach((audio: HTMLAudioElement) => {
+      audio.pause();
+      cleanupProgressTracking(audio, channelNumber, audioChannels);
+    });
+
+    // Reset pause state: clearing the tail must not leave the channel looking
+    // paused for audio enqueued afterwards.
+    channel.isPaused = false;
+    delete channel.fadeState;
+
+    if (!isChannelEpochCurrent(channelNumber, epoch)) {
+      // Channel was destroyed while we were cleaning up; report the empty state.
+      return {
+        success: true,
+        updatedQueue: undefined
+      };
+    }
+
+    // Emit queue change event
+    emitQueueChange(channelNumber, audioChannels);
+
     const updatedQueue: QueueSnapshot | null = createQueueSnapshot(channelNumber, audioChannels);
+
     return {
       success: true,
       updatedQueue: updatedQueue ?? undefined
     };
-  }
-
-  // Clean up progress tracking for all items except the current one
-  for (let i: number = 1; i < channel.queue.length; i++) {
-    cleanupProgressTracking(channel.queue[i], channelNumber, audioChannels);
-  }
-
-  // Keep only the currently playing audio (index 0)
-  channel.queue = channel.queue.slice(0, 1);
-
-  // Emit queue change event
-  emitQueueChange(channelNumber, audioChannels);
-
-  const updatedQueue: QueueSnapshot | null = createQueueSnapshot(channelNumber, audioChannels);
-
-  return {
-    success: true,
-    updatedQueue: updatedQueue ?? undefined
-  };
+  });
 };
 
 /**
@@ -318,61 +342,63 @@ export const swapQueueItems = async (
   slotB: number,
   channelNumber: number = 0
 ): Promise<QueueManipulationResult> => {
-  const channel: ExtendedAudioQueueChannel = audioChannels[channelNumber];
+  return runExclusive(channelNumber, async () => {
+    const channel: ExtendedAudioQueueChannel = audioChannels[channelNumber];
 
-  if (!channel) {
-    return {
-      error: `Channel ${channelNumber} does not exist`,
-      success: false
-    };
-  }
+    if (!channel) {
+      return {
+        error: `Channel ${channelNumber} does not exist`,
+        success: false
+      };
+    }
 
-  if (slotA < 0 || slotA >= channel.queue.length) {
-    return {
-      error:
-        `Invalid slot A ${slotA}. Queue has ${channel.queue.length} items ` +
-        `(indices 0-${channel.queue.length - 1})`,
-      success: false
-    };
-  }
+    if (slotA < 0 || slotA >= channel.queue.length) {
+      return {
+        error:
+          `Invalid slot A ${slotA}. Queue has ${channel.queue.length} items ` +
+          `(indices 0-${channel.queue.length - 1})`,
+        success: false
+      };
+    }
 
-  if (slotB < 0 || slotB >= channel.queue.length) {
-    return {
-      error:
-        `Invalid slot B ${slotB}. Queue has ${channel.queue.length} items ` +
-        `(indices 0-${channel.queue.length - 1})`,
-      success: false
-    };
-  }
+    if (slotB < 0 || slotB >= channel.queue.length) {
+      return {
+        error:
+          `Invalid slot B ${slotB}. Queue has ${channel.queue.length} items ` +
+          `(indices 0-${channel.queue.length - 1})`,
+        success: false
+      };
+    }
 
-  if (slotA === 0 || slotB === 0) {
-    return {
-      error: 'Cannot swap with currently playing item (index 0)',
-      success: false
-    };
-  }
+    if (slotA === 0 || slotB === 0) {
+      return {
+        error: 'Cannot swap with currently playing item (index 0)',
+        success: false
+      };
+    }
 
-  if (slotA === slotB) {
-    // No change needed, but return success
+    if (slotA === slotB) {
+      // No change needed, but return success
+      const updatedQueue: QueueSnapshot | null = createQueueSnapshot(channelNumber, audioChannels);
+      return {
+        success: true,
+        updatedQueue: updatedQueue ?? undefined
+      };
+    }
+
+    // Swap the audio elements
+    const temp: HTMLAudioElement = channel.queue[slotA];
+    channel.queue[slotA] = channel.queue[slotB];
+    channel.queue[slotB] = temp;
+
+    // Emit queue change event
+    emitQueueChange(channelNumber, audioChannels);
+
     const updatedQueue: QueueSnapshot | null = createQueueSnapshot(channelNumber, audioChannels);
+
     return {
       success: true,
       updatedQueue: updatedQueue ?? undefined
     };
-  }
-
-  // Swap the audio elements
-  const temp: HTMLAudioElement = channel.queue[slotA];
-  channel.queue[slotA] = channel.queue[slotB];
-  channel.queue[slotB] = temp;
-
-  // Emit queue change event
-  emitQueueChange(channelNumber, audioChannels);
-
-  const updatedQueue: QueueSnapshot | null = createQueueSnapshot(channelNumber, audioChannels);
-
-  return {
-    success: true,
-    updatedQueue: updatedQueue ?? undefined
-  };
+  });
 };
