@@ -282,7 +282,7 @@ export class Enemy extends Actor {
     this.W.fx.smoke(this.x, this.y - 10, this.d.tint, 3); this.W.fx.sparks(this.x, this.y - 12, this.d.tint, 6, 40);
     if (this.d.kind === 'exploder') {
       const ex = this.x, ey = this.y; const sh2: WShape = { k: 'circle', x: ex, y: ey, r: 75 };
-      this.W.combat.telegraph(sh2, 500, {}, () => { this.W.combat.strike(this, sh2, this.info(1.2, false, '화염 메뚜기 폭발'), 100); this.W.fx.burst(ex, ey, 0xff8040, 75, 'fx_flame'); sfx('slam', 0.4); });
+      this.W.combat.telegraph(sh2, 500, {}, () => { this.W.combat.strike(this, sh2, this.info(1.2, false, '화염 메뚜기 폭발'), 100); this.W.fx.burst(ex, ey, 0xff8040, 75, 'fx_flame'); sfx('slam', 0.4); }, this);
     }
     this.W.onEnemyKilled(this);
   }

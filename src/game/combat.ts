@@ -124,6 +124,10 @@ export interface Zone {
 export class Combat {
   atks: Atk[] = []; teles: Tele[] = []; projs: Proj[] = []; zones: Zone[] = [];
   gTele: Phaser.GameObjects.Graphics; gZone: Phaser.GameObjects.Graphics;
+  // 씬 경계(지역 이탈) 정리가 끝난 이 전투 세션은 영구 동결된다.
+  // 이후 옛 콜백이 이 인스턴스를 통해 판정/예고/투사체/장판을 만들어도 모두 무효화된다.
+  // (새 씬의 Combat는 create()에서 별도 인스턴스로 다시 생성되며 frozen=false다)
+  frozen = false;
   constructor(public W: World) {
     this.gZone = W.add.graphics().setDepth(-5000);
     this.gTele = W.add.graphics().setDepth(-4000);
@@ -131,11 +135,13 @@ export class Combat {
   targetsFor(team: Team): Actor[] { return team === 'player' ? this.W.enemies.filter((e) => e.alive) : this.W.player.alive ? [this.W.player] : []; }
 
   strike(owner: Actor, shape: WShape, info: Omit<HitInfo, 'src'>, activeMs = 100, maxTargets = 99, onHit?: (t: Actor) => void) {
+    if (this.frozen) return { id: 0, owner, team: owner.team, shape, end: 0, info, maxTargets, hit: new Set<Actor>(), onHit } as Atk;
     const a: Atk = { id: ATK_ID++, owner, team: owner.team, shape, end: this.W.now + activeMs, info, maxTargets, hit: new Set(), onHit };
     if (owner === this.W.player && !info.noNet) this.W.netStrike(shape, info);
     this.atks.push(a); this.resolveAtk(a); return a;
   }
   telegraph(shape: WShape, ms: number, style: TeleStyle, then?: () => void, owner?: Actor) {
+    if (this.frozen) return { shape, start: 0, end: 0, style, g: this.gTele, then, owner, cancelled: true } as Tele;
     const t: Tele = { shape, start: this.W.now, end: this.W.now + ms, style, g: this.gTele, then, owner };
     if (!style.subtle && !style.fake) {
       const c = { x: (shape as any).x ?? 0, y: (shape as any).y ?? 0 };
@@ -152,12 +158,14 @@ export class Combat {
     this.atks = this.atks.filter((a) => a.owner !== owner);
   }
   projectile(owner: Actor, x: number, y: number, ang: number, speed: number, range: number, r: number, tex: string, tint: number, info: Omit<HitInfo, 'src'>, o: Partial<Proj> = {}) {
+    if (this.frozen) return { x, y, vx: 0, vy: 0, r, team: owner.team, owner, info: { ...info, isProj: true }, life: 0, pierce: false, hit: new Set<Actor>(), img: null as unknown as Phaser.GameObjects.Image, dead: true, ...o } as unknown as Proj;
     const img = this.W.add.image(x, y, tex).setTint(tint).setBlendMode(Phaser.BlendModes.ADD).setScale(Math.max(0.12, r / 40)).setRotation(ang).setDepth(100001);
     const p: Proj = { x, y, vx: Math.cos(ang) * speed, vy: Math.sin(ang) * speed, r, team: owner.team, owner, info: { ...info, isProj: true }, life: range / speed, pierce: false, hit: new Set(), img, ...o };
     if (owner === this.W.player && !info.noNet) this.W.netProj({ x, y, ang, speed, range, r, tex, tint, pierce: !!o.pierce, explode: o.explode || 0 }, info);
     this.projs.push(p); return p;
   }
   zone(owner: Actor, shape: WShape, dur: number, info: Omit<HitInfo, 'src'>, color: number, tick = 500) {
+    if (this.frozen) return { shape, team: owner.team, owner, until: 0, next: 0, tick, info, g: this.gZone, color, area: 0 } as Zone;
     const z: Zone = { shape, team: owner.team, owner, until: this.W.now + dur, next: this.W.now + 250, tick, info, g: this.gZone, color, area: shapeArea(shape) };
     this.zones.push(z); return z;
   }
@@ -176,6 +184,8 @@ export class Combat {
   }
 
   update(dt: number) {
+    // 폐기된 옛 세션은 예고·판정·투사체·장판을 더 이상 갱신하지 않는다.
+    if (this.frozen) return;
     const n = this.W.now;
     // 예고
     this.gTele.clear();
@@ -232,17 +242,35 @@ export class Combat {
     p.onEnd?.(p);
     this.W.tweens.add({ targets: p.img, alpha: 0, scale: p.img.scale * 1.6, duration: 120, onComplete: () => p.img.destroy() });
   }
+  /**
+   * 지역 이탈(씬 전환) 경계에서 전투 세션 전체를 원자적으로 마무리한다.
+   *  - 남은 예고의 아이콘/그래픽과 투사체 이미지를 즉시 파괴해 화면 잔상이 남지 않는다
+   *  - 판정/예고/투사체/장판 목록을 모두 비우고, 이후 이 인스턴스로 들어오는
+   *    옛 지연 콜백의 생성 시도를 frozen 게이트로 차단한다
+   *  - Tele.then / Proj.onEnd 는 호출하지 않는다(폭발·추가 타격·연계 공격까지 무효화)
+   * 멱등하므로 travel()과 Scene shutdown 양쪽에서 호출해도 안전하다.
+   */
+  teardown() {
+    this.frozen = true;
+    this.clearAll();
+  }
+  /** 과거 프로브/외부 관찰 코드가 부르던 이름과의 호환용 별칭 */
+  freeze() { this.teardown(); }
   clearAll() {
-    for (const t of this.teles) t.icon?.destroy();
-    for (const p of this.projs) p.img.destroy();
+    for (const t of this.teles) { t.cancelled = true; t.icon?.destroy(); t.icon = undefined; }
+    for (const a of this.atks) a.hit.clear();
+    for (const p of this.projs) { p.dead = true; p.img?.destroy(); }
     this.teles = []; this.atks = []; this.projs = []; this.zones = [];
-    this.gTele.clear(); this.gZone.clear();
+    this.safeClear(this.gTele); this.safeClear(this.gZone);
+  }
+  private safeClear(g?: Phaser.GameObjects.Graphics) {
+    try { if (g && (g as any).scene) g.clear(); } catch { /* 씬 종료 중 이미 파괴된 그래픽 */ }
   }
   clearEnemy() {
     for (const t of this.teles) if (t.owner && t.owner.team === 'enemy') { t.cancelled = true; t.icon?.destroy(); }
     this.teles = this.teles.filter((t) => !t.cancelled);
     this.atks = this.atks.filter((a) => a.team !== 'enemy');
-    for (const p of this.projs) if (p.team === 'enemy') { p.dead = true; p.img.destroy(); }
+    for (const p of this.projs) if (p.team === 'enemy') { p.dead = true; p.img?.destroy(); }
     this.projs = this.projs.filter((p) => !p.dead);
     this.zones = this.zones.filter((z) => z.team !== 'enemy');
   }

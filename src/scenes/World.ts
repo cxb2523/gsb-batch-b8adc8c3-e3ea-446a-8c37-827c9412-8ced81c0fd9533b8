@@ -59,6 +59,7 @@ export class World extends Phaser.Scene {
     this.dummyLog = []; this.acc = 0; this.hitstopUntil = 0; this.slowUntil = 0; this.pressed = []; this.rooms = []; this.curRoom = null; this.wavesLeft = 0; this.checkpointUsed = false;
     this.remote = null; this.match = null; this.countdownText = null;
     this.run = { start: 0, kills: 0, parries: 0, hurt: 0 };
+    this.padPrev = {};
     this.fx = new FX(this); this.combat = new Combat(this);
     this.areaLevel = clamp(S.level, this.ch.range[0], this.ch.range[1]);
     this.gBars = this.add.graphics().setDepth(150000);
@@ -75,7 +76,7 @@ export class World extends Phaser.Scene {
     cam.fadeIn(350, 0, 0, 0);
     const onLevel = (L: number) => this.onLevelUp(L); const onStats = () => this.player.refreshStats(); const onToast = (m: string, c?: string) => UI.toast(m, c);
     bus.on('levelup', onLevel); bus.on('stats', onStats); bus.on('toast', onToast);
-    this.events.once('shutdown', () => { bus.off('levelup', onLevel); bus.off('stats', onStats); bus.off('toast', onToast); this.combat.clearAll(); this.pvpOff?.(); this.pvpOff = null; });
+    this.events.once('shutdown', () => { bus.off('levelup', onLevel); bus.off('stats', onStats); bus.off('toast', onToast); this.teardownSession(); });
     if (!this.scene.isActive('Hud')) this.scene.launch('Hud');
     this.scene.bringToTop('Hud');
     const musicCh = this.mode === 'pvp' ? this.ch : this.ch;
@@ -648,11 +649,56 @@ export class World extends Phaser.Scene {
     });
   }
   travel(d: WorldData) {
+    // 빠른 연속 전환에서도 첫 전환만 진행된다. leaving은 새 씬 create()에서 해제된다.
     if (this.leaving) return; this.leaving = true;
     if (this.mode === 'pvp' && !this.ended) pvp.leave();
-    UI.close(true); if (this.mode !== 'pvp') persist(); else persist();
+    UI.close(true); persist();
+    // 페이드가 시작되기 '전'에 현재 전투 세션을 동기적으로 원자 해소한다.
+    // 300ms 페이드 창과 새 씬 시작 후에도 옛 판정·예고·투사체·장판·DoT·지연 콜백이
+    // 재발동할 수 없도록 모든 큐/타이머/트윈/리스너를 이 시점에 정리한다.
+    this.teardownSession();
     this.cameras.main.fadeOut(300, 0, 0, 0);
     this.cameras.main.once('camerafadeoutcomplete', () => this.scene.restart(d));
+  }
+
+  /**
+   * 지역/씬 경계에서 현재 세션의 전투 리소스를 한 번에 마무리한다.
+   * travel() 직후와 Scene 'shutdown'에서 호출되는 멱등 정리 함수.
+   * 같은 씬 안의 방 이동·전투 틱·상태 자연 만료에는 절대 호출하지 않는다.
+   * 자바스크립트는 단일 스레드라 이 함수가 실행되는 동안 어떤 콜백도 끼어들 수 없어,
+   * '정리 도중 옛 콜백이 다시 살아나는' 경합 자체가 발생하지 않는다.
+   */
+  teardownSession() {
+    this.leaving = true;
+    this.pressed = [];
+    this.padPrev = {};
+    // 플레이어의 다단 콤보/스킬 후속 타격·포션 예약 큐, 입력 버퍼와
+    // 독/화상/출혈 등 지속 상태를 경계에서 해소한다(새 씬의 Player는 새 인스턴스).
+    if (this.player) {
+      this.player.pending.length = 0;
+      this.player.buffer = null;
+      this.player.st = {};
+      this.player.chillHits = [];
+    }
+    // 보스 다단 연계·지연 후속·추가 점프/소환 큐와 그 소유 예고/판정 정리
+    this.boss?.cancelAll();
+    // 공통 전투 객체(즉시 판정/예고+아이콘/투사체+이미지/장판) 파기 + 이 세션 생성 차단
+    this.combat?.teardown();
+    // 씬 Clock의 delayedCall(적 연사·돌진 재귀·보스 사망 연출·사망 UI 등).
+    // removeAllEvents는 다음 Clock preUpdate에서 이벤트를 파기하며 콜백을 실행하지 않는다.
+    try { this.time?.removeAllEvents(); } catch { /* 종료 중 */ }
+    // 트윈 onComplete(낙창 착지 타격·도약/돌진 이동 후 예고·사망 연출 등) 제거.
+    // Tween.destroy는 onComplete를 호출하지 않으므로 정리 중 타격이 재생성되지 않는다.
+    try { this.tweens?.killAll(); } catch { /* 종료 중 */ }
+    // 히트스톱/슬로우 타임스케일이 페이드와 다음 씬으로 새지 않게 복원
+    this.hitstopUntil = 0; this.slowUntil = 0; this.slowScale = 1; this.ts = 1;
+    try { if (this.time) this.time.timeScale = 1; } catch { /* noop */ }
+    try { if (this.tweens) this.tweens.timeScale = 1; } catch { /* noop */ }
+    // 씬 단위 임시 전투 상태
+    this.trapUntil = 0; this.trapT = 0; this.trapOwner = null; this.arrowTarget = null;
+    if (this.countdownText) { try { this.countdownText.destroy(); } catch { /* noop */ } this.countdownText = null; }
+    // PvP 소켓 메시지 리스너 해제(늦은 상대 공격이 새 씬의 combat으로 들어가지 못하게)
+    this.pvpOff?.(); this.pvpOff = null;
   }
   tryInteract() {
     const P = this.player; if (!P?.alive || UI.isOpen()) return;
@@ -667,6 +713,10 @@ export class World extends Phaser.Scene {
 
   // ================= 업데이트 =================
   update(_t: number, deltaMs: number) {
+    // 전환이 시작된 뒤(페이드 창)는 논리 시뮬레이션을 멈춘다. teardownSession()이
+    // 모든 전투 객체·콜백을 이미 해소했으므로, 이 창에 DoT·장판·예고·AI가 한 번 더
+    // 갱신되어 옛 피해를 만들지 않는다. 카메라 페이드는 렌더/카메라 시스템이 진행한다.
+    if (this.leaving) { this.pressed = []; return; }
     const real = this.time.now;
     this.pollPad();
     if ((UI.isOpen() || this.frozen) && this.mode !== 'pvp') { this.pressed = []; this.drawUi(); return; }
