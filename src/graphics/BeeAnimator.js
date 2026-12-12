@@ -1,6 +1,15 @@
 /**
  * BeeAnimator — grafo di stati. Lo sprite riproduce il clip; l'animator decide quale e quando.
  * Transitions, priority, lock (an attack that cannot be cut off), queue, exitTo.
+ *
+ * Invarianti:
+ * - un lock vale finché il clip può davvero finire. Clip mancanti/senza frame o
+ *   `loop: true` non possono finire, quindi non tengono mai un lock per sempre.
+ * - `onComplete` scatta una sola volta per ingresso nello stato, dopo che lo
+ *   sprite segnala `finished`. Le transizioni fatte dentro i callback non vengono
+ *   sovrascritte dal resto dell'update.
+ * - un dt non valido (NaN, Infinity, negativo) viene trattato come 0: la
+ *   temporizzazione non può andare indietro né restare avvelenata.
  */
 
 export const BEE_ANIMATOR_DEFAULTS = Object.freeze({
@@ -9,9 +18,15 @@ export const BEE_ANIMATOR_DEFAULTS = Object.freeze({
     loop: true
 });
 
+/** Passo di simulazione accettabile: finito, non negativo. Tutto il resto vale 0. */
+function sanitizeDt(dt) {
+    const n = Number(dt);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
 export class BeeAnimator {
     /**
-     * @param {{ play?: Function, update?: Function, finished?: boolean }|null} [sprite]
+     * @param {{ play?: Function, update?: Function, finished?: boolean, playable?: boolean }|null} [sprite]
      * @param {{ context?: () => any }} [options]
      */
     constructor(sprite = null, options = {}) {
@@ -72,6 +87,7 @@ export class BeeAnimator {
             name: id,
             clip: spec.clip || spec.animation || id,
             loop: spec.loop !== false,
+            loopExplicit: spec.loop === true,
             lock: spec.lock === true,
             priority: Number.isFinite(Number(spec.priority)) ? Number(spec.priority) : BEE_ANIMATOR_DEFAULTS.priority,
             exitTo: spec.exitTo ? String(spec.exitTo) : null,
@@ -138,7 +154,7 @@ export class BeeAnimator {
         if (!next) return this;
 
         const cur = this.#current;
-        if (cur && cur.name === next.name && !options.restart) return this;
+        if (cur && cur.name === next.name && !options.restart && !options.force) return this;
 
         if (this.#holdingLock() && !options.force) {
             if (next.priority <= cur.priority) {
@@ -156,7 +172,8 @@ export class BeeAnimator {
             ? context
             : (this.context ? this.context() : null);
 
-        const step = Number(dt) || 0;
+        // Un passo anomalo non deve né riavvolgere i timer né lasciarli a NaN/Infinity.
+        const step = sanitizeDt(dt);
         this.#timeInState += step;
 
         if (this.sprite && typeof this.sprite.update === 'function') {
@@ -166,35 +183,71 @@ export class BeeAnimator {
         const cur = this.#current;
         if (!cur) return this;
 
-        const finished = this.#clipFinished();
-        if (finished && !cur.__completedFired) {
+        const done = this.#clipFinished();
+
+        if (done && !cur.__completedFired) {
             cur.__completedFired = true;
             if (cur.onComplete) cur.onComplete(this, ctx);
+            // Il callback può aver cambiato stato: non toccare più quello vecchio.
+            if (this.#current !== cur) return this;
         }
 
-        if (finished && (cur.lock || (!cur.loop && cur.exitTo))) {
-            const next = this.#queued || cur.exitTo;
-            this.#queued = null;
-            if (next && next !== cur.name) {
+        // Fine naturale (o lock morto): la coda vince su exitTo, poi le regole del grafo.
+        if (this.#shouldLeave(cur, done)) {
+            const next = this.#consumeQueued(cur) || cur.exitTo;
+            if (next && next !== cur.name && this.#states.has(next)) {
                 this.#enter(next);
                 return this;
             }
         }
 
         const pick = this.#pick(ctx);
-        if (pick) this.#enter(pick);
+        if (pick && this.#current === cur) this.#enter(pick);
         return this;
     }
 
+    /**
+     * Il lock tiene solo se lo stato lo richiede, è vivo e il clip può ancora finire.
+     * Un clip non riproducibile (mancante, senza frame) o in loop non sblocca mai:
+     * in quel caso il lock nasce già morto, invece di intrappolare il personaggio.
+     */
     #holdingLock() {
         const cur = this.#current;
-        return !!(cur && cur.lock && !cur.__lockDead && !this.#clipFinished());
+        if (!cur || !cur.lock || cur.__lockDead) return false;
+        if (cur.loop) return false;
+        if (!this.#clipCanFinish(cur)) return false;
+        return !this.#clipFinished();
+    }
+
+    #clipCanFinish(state) {
+        const sprite = this.sprite;
+        if (!sprite || typeof sprite.play !== 'function') return false;
+        // Sprite compatibile che sa dire se il clip corrente è riproducibile.
+        if ('playable' in sprite) return sprite.playable !== false;
+        return true;
     }
 
     #clipFinished() {
         const sprite = this.sprite;
-        if (!sprite) return false;
+        if (!sprite || typeof sprite.play !== 'function') return false;
+        // Un clip senza frame non finisce mai: non considerarlo "finito".
+        if ('playable' in sprite && sprite.playable === false) return false;
         return sprite.finished === true;
+    }
+
+    #shouldLeave(state, done) {
+        if (done) return state.lock || (!state.loop && state.exitTo);
+        // Lock morto ma clip non finito (es. risorsa mancante): uscire comunque,
+        // altrimenti lo stato resterebbe irreagibile per sempre.
+        if (state.lock && state.__lockDead) return true;
+        return false;
+    }
+
+    #consumeQueued(state) {
+        const name = this.#queued;
+        this.#queued = null;
+        if (name && name !== state.name && this.#states.has(name)) return name;
+        return null;
     }
 
     #pick(ctx) {
@@ -252,18 +305,28 @@ export class BeeAnimator {
 
         if (this.sprite && typeof this.sprite.play === 'function') {
             const ok = this.sprite.play(next.clip, { restart: true, loop: next.loop });
-            if (ok === false) {
+            if (ok === false || !this.#clipCanFinish(next)) {
                 next.__lockDead = true;
                 if (next.lock) {
-                    console.warn(`BeeAnimator: "${next.name}" is lock:true but the clip did not start — the lock is not applied.`);
+                    console.warn(`BeeAnimator: "${next.name}" is lock:true but its clip did not start or cannot finish — the lock is not applied.`);
                 }
             }
         } else {
             next.__lockDead = true;
             if (next.lock) {
-                console.warn(`BeeAnimator: stato "${next.name}" has lock:true but no sprite is attached — the lock is not applied.`);
+                console.warn(`BeeAnimator: state "${next.name}" has lock:true but no sprite is attached — the lock is not applied.`);
             }
         }
+
+        // loop + lock non può mai sbloccarsi da solo: il lock sarebbe eterno.
+        // Si avvisa solo del conflitto esplicito; il lock resta comunque disattivato.
+        if (next.lock && next.loop && !next.__lockDead) {
+            next.__lockDead = true;
+            if (next.loopExplicit) {
+                console.warn(`BeeAnimator: "${next.name}" combines lock:true with loop:true; a looping clip never finishes, so the lock is not applied.`);
+            }
+        }
+
         if (next.onEnter) next.onEnter(this, prev);
     }
 }

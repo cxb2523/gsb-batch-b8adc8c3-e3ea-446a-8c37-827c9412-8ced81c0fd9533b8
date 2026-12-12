@@ -1930,6 +1930,7 @@ export declare class BeeAnimatedSprite {
   timer: number;
   flipX: boolean;
   readonly finished: boolean;
+  readonly playable: boolean;
   readonly clip: string;
 
   constructor(
@@ -1967,7 +1968,7 @@ export interface BeeAnimatorStateOptions {
 export type BeeAnimatorPredicate = (context: any, animator: BeeAnimator) => boolean;
 
 export declare class BeeAnimator {
-  sprite: { play?: Function; update?: Function; finished?: boolean } | null;
+  sprite: { play?: Function; update?: Function; finished?: boolean; playable?: boolean } | null;
   context: (() => unknown) | null;
   readonly current: string | null;
   readonly locked: boolean;

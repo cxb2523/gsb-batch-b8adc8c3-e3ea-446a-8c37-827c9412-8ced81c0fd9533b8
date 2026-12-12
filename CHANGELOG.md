@@ -12,6 +12,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `BeeAnimator` action switching is now consistent across lock, queue, forced interrupt and natural completion.
+  - A lock can never become permanent: it is dropped when no sprite is attached, when `play()` fails, when the clip has no frames (`BeeAnimatedSprite.playable === false`), or when `lock: true` is combined with `loop: true` (a looping clip never finishes). The character can no longer freeze on a frame because a missing resource held an unreleasable lock.
+  - On natural completion the animator leaves in one fixed order — queued state, then `exitTo`, then graph rules — and `onComplete` fires exactly once per state entry. State changes made inside `onEnter` / `onExit` / `onComplete` are no longer undone by the rest of that frame's update (this also removed a path that could settle a hit twice).
+  - Non-finite or negative `dt` (NaN, Infinity, < 0) is treated as `0` in both `BeeAnimator` and `BeeAnimatedSprite`, so one bad frame can neither rewind nor permanently poison the animation timers.
+- `BeeAnimatedSprite.play()` returns `false` for a clip that exists but declares no frames (previously it returned `true`, leaving an animator waiting on a clip that could never finish).
+
+### Added
+
+- `BeeAnimatedSprite.playable`: `false` when the current clip is missing or has no frames, i.e. it can never reach `finished`.
+
 ## [2.13.2] - 2026-12-08
 
 ### Changed

@@ -88,4 +88,45 @@ function makeSprite() {
     assert(sprite.currentFrameIndex === 2, 'si ferma sull’ultimo anche se il clip sprite era loop');
 }
 
+{
+    // playable distingue i clip che possono davvero avanzare da quelli vuoti/mancanti.
+    const sprite = makeSprite();
+    assert(sprite.playable === true, 'idle è riproducibile');
+    assert(sprite.play('empty') === false, 'play sul clip vuoto ritorna false');
+    assert(sprite.playable === false, 'il clip vuoto non è riproducibile');
+    assert(sprite.finished === false, 'un clip vuoto non risulta finito');
+    assert(sprite.play('idle') === true && sprite.playable === true, 'si torna a un clip valido');
+    assert(sprite.play('nope') === false, 'clip mancante ritorna false');
+    assert(sprite.clip === 'idle' && sprite.playable === true, 'play fallito non cambia clip');
+}
+
+{
+    // Passi di tempo anomali: non riavvolgono, non mandano il timer a NaN/Infinity.
+    const sprite = makeSprite();
+    sprite.play('idle');
+    sprite.update(0.15); // frame 1, timer 0.05
+    const frame = sprite.currentFrameIndex;
+    sprite.update(-5);
+    assert(sprite.currentFrameIndex === frame, 'dt negativo non riavvolge i frame');
+    assert(sprite.timer >= 0, 'timer resta non negativo');
+    sprite.update(Infinity);
+    assert(Number.isFinite(sprite.timer), 'Infinity non avvelena il timer');
+    assert(sprite.currentFrameIndex <= frame + 1, 'dt infinito fa avanzare al massimo un frame');
+    sprite.update(NaN);
+    assert(Number.isFinite(sprite.timer), 'NaN non avvelena il timer');
+    sprite.update(0);
+    const frozen = sprite.currentFrameIndex;
+    sprite.update(0);
+    assert(sprite.currentFrameIndex === frozen, 'dt 0 congela il clip');
+}
+
+{
+    // Un clip vuoto non avanza mai e non finisce, neanche con dt grandi ripetuti.
+    const sprite = makeSprite();
+    sprite.play('empty');
+    for (let i = 0; i < 20; i++) sprite.update(1);
+    assert(sprite.finished === false, 'clip vuoto non finisce mai');
+    assert(sprite.currentFrameIndex === 0, 'clip vuoto resta sul frame 0');
+}
+
 console.log('BeeAnimatedSprite tests ok');

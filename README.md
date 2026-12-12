@@ -243,7 +243,9 @@ One-shot: the `finished` state is set **before** the callback. Loop: catch-up (m
 
 `BeeAnimatedSprite` plays a clip. `BeeAnimator` decides **which** one and **when**: idle → run → jump, priority, attack lock. The sprite stays the renderer. `entity.animator` is ticked in the entity loop (simulation dt: while paused the clip stops). Without an animator, `BeeEntity.update` ticks `entity.sprite` — no eternal first frame, no double update when the animator is there.
 
-The animator is the source of truth for the loop: `#enter` calls `sprite.play(clip, { restart: true, loop: next.loop })`. `play` with a boolean `loop` overrides `anim.loop` for that play only; without the option the clip's own value stays. One-shot: last frame + `finished: true`, the timer does not accumulate. A huge `dt`: at most 4 frames of lag in `timer`, **one** advance per `update`. `fps` of 0 or non-numeric falls back to 8. `draw` returns if `ctx` or the frames are missing, and `restore()` always runs.
+The animator is the source of truth for the loop: `#enter` calls `sprite.play(clip, { restart: true, loop: next.loop })`. `play` with a boolean `loop` overrides `anim.loop` for that play only; without the option the clip's own value stays. One-shot: last frame + `finished: true`, the timer does not accumulate. A huge `dt`: at most 4 frames of lag in `timer`, **one** advance per `update`. Non-finite or negative `dt` (NaN, Infinity, < 0) is treated as `0`, so a single bad frame can never rewind the clip or poison the timers. `fps` of 0 or non-numeric falls back to 8. `draw` returns if `ctx` or the frames are missing, and `restore()` always runs.
+
+`BeeAnimatedSprite.playable` reports whether the **current** clip can actually advance: it is `false` for a missing clip or one with no frames. Such a clip can never become `finished`; `play()` still selects it (so `draw`/`update` no-op on it) but returns `false`.
 
 ```javascript
 const sprite = game.createAnimatedSprite(sheet, {
@@ -270,16 +272,21 @@ actor.animator = animator;
 
 | Contract | Meaning |
 | --- | --- |
-| `lock` | until the clip is `finished`, **states** with priority ≤ do not interrupt (they queue). `#pick` still runs under lock: a higher priority interrupts, a lower one queues |
-| `exitTo` | where to go when the clip ends (one-shot / lock) |
+| `lock` | while the clip is still playing, **states** with priority ≤ do not interrupt (they queue). `#pick` still runs under lock: a higher priority interrupts, a lower one queues. The lock only exists for a clip that can actually finish |
+| `exitTo` | where to go when the clip ends (one-shot / lock); a queued request takes precedence over `exitTo` |
 | `when('*', to, pred)` | from any state |
 | `play(name, { force })` | manual request; `force` breaks the lock |
-| `onComplete` | once per entry into the state, not every frame while `finished` |
+| `onComplete` | once per entry into the state, fired when the sprite reports `finished`; never repeated on later frames |
 
+A lock can never become permanent. It is dropped (with a warning) when:
+- no sprite is attached, or `sprite.play()` returns `false` (missing clip), or the clip has no frames (`playable === false`) — nothing could ever signal the end;
+- the state combines `lock: true` with `loop: true` — a looping clip never finishes, so the lock would never release (warned only when `loop: true` is set explicitly).
 
-`BeeAnimatedSprite.play` returns `true`/`false` (missing clip: `false` + `console.warn`). If a `lock: true` state starts without a sprite, or `play` fails, the animator warns: it stays locked, it is not a silent unlock.
+When the clip ends the animator leaves in one consistent order: the queued state first, then `exitTo`, then the graph rules. A state change made inside `onEnter` / `onExit` / `onComplete` is never undone by the rest of that frame's update.
 
-Design choices (not bugs): the first `add()` is `initial` by default; `#queued` is a single slot; `set()` / `when()` on bad names or states that are not registered yet stay silent.
+`BeeAnimatedSprite.play` returns `true`/`false` (missing clip or no frames: `false` + `console.warn`). If a `lock: true` state starts without a sprite, or `play` fails, the animator warns and keeps the state reachable: it does **not** keep an unreleasable lock.
+
+Design choices (not bugs): the first `add()` is `initial` by default; `#queued` is a single slot; `set()` / `when()` on bad names or states that are not registered yet stay silent. All per-frame state is reused in place (the queue is one slot, no per-frame allocations), so repeated action switching does not grow memory.
 
 Demo: `examples/anim.html` — space for a one-shot, X to attack (`wantsAttack` clears in `onEnter`, like `consumeAttack`), H for a hitch. Tests: `node scripts/test-beeanimator.mjs` and `node scripts/test-beeanimatedsprite.mjs`.
 

@@ -240,7 +240,7 @@ One-shot: lo stato `finished` si imposta **prima** della callback. Loop: catch-u
 
 `BeeAnimatedSprite` riproduce un clip. `BeeAnimator` decide **quale** e **quando**: idle → run → jump, priorità, lock del colpo. Lo sprite resta il renderer. `entity.animator` viene tickato nel loop entity (dt di simulazione: in pausa il clip si ferma). Senza animator, `BeeEntity.update` ticka `entity.sprite` — niente primo frame eterno, niente doppio update se l'animator c'è.
 
-L'Animator è fonte di verità sul loop: `#enter` chiama `sprite.play(clip, { restart: true, loop: next.loop })`. `play` con `loop` booleano sovrascrive `anim.loop` solo per quel play; senza opzione resta il clip. One-shot: ultimo frame + `finished: true`, il timer non accumula. `dt` enorme: al massimo 4 frame di ritardo in `timer`, **un** avanzamento per `update`. `fps` 0 / non numerico cade su 8. `draw` esce se manca `ctx` o i frame, e `restore()` gira sempre.
+L'Animator è fonte di verità sul loop: `#enter` chiama `sprite.play(clip, { restart: true, loop: next.loop })`. `play` con `loop` booleano sovrascrive `anim.loop` solo per quel play; senza opzione resta il clip. One-shot: ultimo frame + `finished: true`, il timer non accumula. `dt` enorme: al massimo 4 frame di ritardo in `timer`, **un** avanzamento per `update`. Un `dt` non finito o negativo (NaN, Infinity, < 0) vale `0`, quindi un singolo frame anomalo non può riavvolgere il clip né avvelenare i timer. `fps` 0 / non numerico cade su 8. `draw` esce se manca `ctx` o i frame, e `restore()` gira sempre.
 
 ```javascript
 const sprite = gioco.createAnimatedSprite(sheet, {
@@ -267,16 +267,21 @@ actor.animator = animator;
 
 | Contratto | Significato |
 | --- | --- |
-| `lock` | finché il clip non è `finished`, gli **stati** con priorità ≤ non interrompono (vanno in coda). `#pick` gira anche sotto lock: priorità alta interrompe, bassa accoda |
-| `exitTo` | dove andare a clip finito (one-shot / lock) |
+| `lock` | mentre il clip è ancora in corso, gli **stati** con priorità ≤ non interrompono (vanno in coda). `#pick` gira anche sotto lock: priorità alta interrompe, bassa accoda. Il lock esiste solo per un clip che può davvero finire |
+| `exitTo` | dove andare a clip finito (one-shot / lock); una richiesta in coda ha la precedenza su `exitTo` |
 | `when('*', to, pred)` | da qualsiasi stato |
 | `play(name, { force })` | richiesta manuale; `force` rompe il lock |
-| `onComplete` | una volta per ingresso nello stato, non ogni frame con `finished` |
+| `onComplete` | una sola volta per ingresso nello stato, scatta quando lo sprite segnala `finished`; mai ripetuto nei frame successivi |
 
+Un lock non può mai diventare permanente. Viene rilasciato (con avviso) quando:
+- non c'è uno sprite collegato, oppure `sprite.play()` ritorna `false` (clip assente), oppure il clip non ha frame (`playable === false`) — niente potrebbe mai segnalare la fine;
+- lo stato combina `lock: true` con `loop: true` — un clip in loop non finisce mai, quindi il lock non si rilascerebbe (avviso solo con `loop: true` impostato esplicitamente).
 
-`BeeAnimatedSprite.play` ritorna `true`/`false` (clip assente: `false` + `console.warn`). Se uno stato `lock:true` parte senza sprite, o `play` fallisce, l'Animator avvisa: resta bloccato, non è un unlock silenzioso.
+A clip finito l'Animator esce con un ordine unico: prima lo stato in coda, poi `exitTo`, infine le regole del grafo. Un cambio di stato fatto dentro `onEnter` / `onExit` / `onComplete` non viene più annullato dal resto dell'update di quel frame.
 
-Scelte di design (non bug): il primo `add()` è `initial` di default; `#queued` è uno slot solo; `set()` / `when()` su nomi sbagliati o stati non ancora registrati restano silenziosi.
+`BeeAnimatedSprite.play` ritorna `true`/`false` (clip assente o senza frame: `false` + `console.warn`). `BeeAnimatedSprite.playable` è `false` quando il clip corrente manca o non ha frame, cioè non potrà mai diventare `finished`. Se uno stato `lock:true` parte senza sprite, o `play` fallisce, l'Animator avvisa e mantiene lo stato raggiungibile: **non** lascia un lock inestricabile.
+
+Scelte di design (non bug): il primo `add()` è `initial` di default; `#queued` è uno slot solo; `set()` / `when()` su nomi sbagliati o stati non ancora registrati restano silenziosi. Tutto lo stato per-frame viene riutilizzato sul posto (la coda è un solo slot, niente allocazioni per frame), quindi alternare le azioni ripetutamente non fa crescere la memoria.
 
 Demo: `examples/anim.html` — spazio one-shot, X attacco (`wantsAttack` si spegne in `onEnter`, come `consumeAttack`), H hitch. Test: `node scripts/test-beeanimator.mjs` e `node scripts/test-beeanimatedsprite.mjs`.
 

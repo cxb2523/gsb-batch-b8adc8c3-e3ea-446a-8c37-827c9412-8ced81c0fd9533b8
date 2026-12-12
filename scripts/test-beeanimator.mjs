@@ -172,4 +172,166 @@ assert(animator.current === 'run', 'force breaks lock');
     assert(broken.current === 'idle', 'when esce dopo play false');
 }
 
+{
+    // Un clip senza frame non può finire: niente lock eterno, lo stato resta reagibile.
+    const warns = [];
+    const orig = console.warn;
+    console.warn = (msg) => { warns.push(String(msg)); };
+    try {
+        const emptySprite = new BeeAnimatedSprite(sheet, {
+            animations: {
+                swing: { frames: [], fps: 10, loop: false },
+                idle: { frames: [0, 1], fps: 10, loop: true }
+            }
+        });
+        assert(emptySprite.play('swing') === false, 'play di un clip vuoto ritorna false');
+        assert(emptySprite.playable === false, 'playable è false per il clip vuoto');
+        const anim = new BeeAnimator(emptySprite)
+            .add('swing', { clip: 'swing', loop: false, lock: true, exitTo: 'idle', initial: true })
+            .add('idle', { clip: 'idle' })
+            .start();
+        assert(anim.locked === false, 'lock non applicato su clip senza frame');
+        for (let i = 0; i < 10; i++) anim.update(0.1, {});
+        assert(anim.current === 'idle', 'esce dallo stato con clip vuoto: ' + anim.current);
+        assert(anim.locked === false, 'resta sbloccato');
+    } finally {
+        console.warn = orig;
+    }
+    assert(warns.some((m) => m.includes('lock')), 'avvisa che il lock non è applicato');
+}
+
+{
+    // loop:true + lock:true non può mai sbloccarsi: il lock nasce morto.
+    const warns = [];
+    const orig = console.warn;
+    console.warn = (msg) => { warns.push(String(msg)); };
+    try {
+        const loopSprite = new BeeAnimatedSprite(sheet, {
+            animations: {
+                spin: { frames: [0, 1], fps: 10, loop: true },
+                idle: { frames: [2, 3], fps: 10, loop: true }
+            }
+        });
+        const anim = new BeeAnimator(loopSprite)
+            .add('spin', { clip: 'spin', loop: true, lock: true, initial: true })
+            .add('idle', { clip: 'idle' })
+            .when('*', 'idle', () => true)
+            .start();
+        assert(anim.locked === false, 'loop+lock non tiene un lock eterno');
+        anim.update(0.1, {});
+        assert(anim.current === 'idle', 'lo stato loop+lock è interrompibile');
+    } finally {
+        console.warn = orig;
+    }
+    assert(warns.some((m) => m.includes('loop')), 'avvisa del conflitto loop+lock esplicito');
+}
+
+{
+    // loop omesso (default true) + lock: niente warning, ma il lock resta comunque sicuro.
+    const warns = [];
+    const orig = console.warn;
+    console.warn = (msg) => { warns.push(String(msg)); };
+    try {
+        const implicitSprite = new BeeAnimatedSprite(sheet, {
+            animations: {
+                guard: { frames: [0, 1], fps: 10 },
+                idle: { frames: [2, 3], fps: 10, loop: true }
+            }
+        });
+        const anim = new BeeAnimator(implicitSprite)
+            .add('guard', { clip: 'guard', lock: true, initial: true })
+            .add('idle', { clip: 'idle' })
+            .when('*', 'idle', () => true)
+            .start();
+        assert(anim.locked === false, 'lock di default su clip in loop non tiene');
+        anim.update(0.1, {});
+        assert(anim.current === 'idle', 'stato con lock su loop di default interrompibile');
+    } finally {
+        console.warn = orig;
+    }
+    assert(warns.length === 0, 'nessun warning per il loop di default: ' + warns.length);
+}
+
+{
+    // onComplete può cambiare stato: il resto dell'update non deve ripristinare quello vecchio.
+    let hits = 0;
+    const reentrantSprite = {
+        finished: false,
+        play() { this.finished = false; return true; },
+        update() {}
+    };
+    const anim = new BeeAnimator(reentrantSprite)
+        .add('attack', {
+            clip: 'attack', loop: false, lock: true, exitTo: 'idle', initial: true,
+            onComplete: (a) => { hits += 1; a.set('hurt', { force: true }); }
+        })
+        .add('hurt', { clip: 'hurt', priority: 20 })
+        .add('idle', { clip: 'idle' })
+        .start();
+    reentrantSprite.finished = true;
+    anim.update(0.1, {});
+    assert(anim.current === 'hurt', 'la transizione in onComplete resta valida: ' + anim.current);
+    assert(hits === 1, 'onComplete una sola volta: ' + hits);
+    anim.update(0.1, {});
+    anim.update(0.1, {});
+    assert(hits === 1, 'onComplete non si ripete nei frame successivi');
+}
+
+{
+    // Passi di tempo anomali non riavvolgono né avvelenano i timer.
+    const dtSprite = new BeeAnimatedSprite(sheet, {
+        animations: { idle: { frames: [0, 1, 2, 3], fps: 10, loop: true } }
+    });
+    const anim = new BeeAnimator(dtSprite).add('idle', { clip: 'idle', initial: true }).start();
+    anim.update(Infinity, {});
+    assert(Number.isFinite(anim.timeInState), 'Infinity non entra in timeInState');
+    anim.update(NaN, {});
+    assert(Number.isFinite(anim.timeInState) && anim.timeInState === 0, 'NaN vale 0');
+    anim.update(-3, {});
+    assert(anim.timeInState === 0, 'dt negativo non riavvolge');
+    anim.update(0.1, {});
+    assert(anim.timeInState === 0.1, 'timer riprende normalmente');
+    assert(dtSprite.timer >= 0 && Number.isFinite(dtSprite.timer), 'timer sprite sano');
+}
+
+{
+    // One-shot bloccato senza exitTo: la coda viene comunque rispettata a clip finito.
+    const qSprite = new BeeAnimatedSprite(sheet, {
+        animations: {
+            attack: { frames: [4, 5], fps: 10, loop: false },
+            run: { frames: [2, 3], fps: 10, loop: true }
+        }
+    });
+    const anim = new BeeAnimator(qSprite)
+        .add('attack', { clip: 'attack', loop: false, lock: true, priority: 10, initial: true })
+        .add('run', { clip: 'run', priority: 1 })
+        .start();
+    anim.set('run');
+    assert(anim.queued === 'run', 'run accodato durante il lock');
+    for (let i = 0; i < 10; i++) anim.update(0.1, {});
+    assert(anim.current === 'run', 'la coda viene eseguita a fine clip: ' + anim.current);
+    assert(anim.queued === null, 'coda consumata una volta');
+}
+
+{
+    // Migliaia di alternanze rapide non accumulano stato: code e completation restano monotone.
+    const stressSprite = new BeeAnimatedSprite(sheet, {
+        animations: {
+            a: { frames: [0, 1], fps: 10, loop: false },
+            b: { frames: [2, 3], fps: 10, loop: true }
+        }
+    });
+    const anim = new BeeAnimator(stressSprite)
+        .add('a', { clip: 'a', loop: false, lock: true, priority: 10, exitTo: 'b', initial: true })
+        .add('b', { clip: 'b' })
+        .start();
+    for (let i = 0; i < 50000; i++) {
+        anim.set('a');
+        anim.update(0.1, {});
+    }
+    assert(anim.queued === null || typeof anim.queued === 'string', 'coda sempre un singolo slot');
+    assert(Number.isFinite(anim.timeInState), 'timeInState resta finito');
+    assert(anim.current === 'a' || anim.current === 'b', 'animator ancora funzionante');
+}
+
 console.log('BeeAnimator tests ok');
