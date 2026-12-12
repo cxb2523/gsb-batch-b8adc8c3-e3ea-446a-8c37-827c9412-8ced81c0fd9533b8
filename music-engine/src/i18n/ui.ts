@@ -37,8 +37,6 @@ export const ZH = {
   'theme.toLight': '切换到日间模式',
   'theme.toDark': '切换到夜间模式',
 
-  'toast.seedQueued': '已排队：过渡结束后换种子 {seed}',
-  'toast.styleQueued': '已排队：过渡结束后切换到「{name}」',
   'toast.styleFallback': '保存的风格「{saved}」不可用，已切换到 {name}',
   'toast.unknownStyle': '没有这个风格：{id}',
   'toast.styleUnavailable': '风格 {style} 缺少依赖「{missing}」，已跳过',
@@ -147,8 +145,6 @@ export const EN: Record<keyof typeof ZH, string> = {
   'theme.toLight': 'Switch to light mode',
   'theme.toDark': 'Switch to dark mode',
 
-  'toast.seedQueued': 'Queued: new seed {seed} lands at the next transition',
-  'toast.styleQueued': 'Queued: switching to “{name}” at the next transition',
   'toast.styleFallback': 'Saved style “{saved}” is gone — switched to {name}',
   'toast.unknownStyle': 'No such style: {id}',
   'toast.styleUnavailable': 'Style {style} is missing its “{missing}” dependency — skipped',

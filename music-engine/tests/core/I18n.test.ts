@@ -78,10 +78,10 @@ describe('i18n — UI catalog', () => {
   });
 
   it('interpolates named params and leaves unknown ones visible', () => {
-    expect(t('en', 'toast.seedQueued', { seed: '123' })).toContain('123');
-    expect(t('zh', 'toast.seedQueued', { seed: '123' })).toContain('123');
+    expect(t('en', 'toast.styleFallback', { saved: 'lofi', name: 'Zen' })).toContain('Zen');
+    expect(t('zh', 'toast.styleFallback', { saved: 'lofi', name: '禅' })).toContain('禅');
     // A missing param must not print "undefined".
-    const out = t('en', 'toast.styleQueued', {});
+    const out = t('en', 'toast.styleFallback', {});
     expect(out).not.toContain('undefined');
     expect(out).toContain('{name}');
   });

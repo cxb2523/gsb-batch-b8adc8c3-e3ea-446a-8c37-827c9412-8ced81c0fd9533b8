@@ -176,8 +176,6 @@ export class App {
   private wakeLock: any = null;
   private statusTimer: ReturnType<typeof setInterval> | null = null;
   private lastSection = '';
-  /** Only one "queued" notice per transition, so rapid clicks stay quiet. */
-  private queuedNoticeShown = false;
   private lastFocused: HTMLElement | null = null;
   /** Armed until the audio context really runs (see WARM_EVENTS). */
   private warmHandler: (() => void) | null = null;
@@ -464,14 +462,12 @@ export class App {
     const bus = this.engine.eventBus;
     bus.on('state', ({ status }) => this.onState(status));
     bus.on('style', () => this.onStyleChanged());
-    bus.on('seed', ({ seed, pending }) => {
+    bus.on('seed', ({ seed }) => {
+      // The engine commits every seed request synchronously (even mid-
+      // transition), so the input always shows the live selection and there
+      // are no "queued" states to surface.
       (this.els.seedInput as HTMLInputElement).value = seed;
-      if (pending) this.noticeQueued(t(this.lang, 'toast.seedQueued', { seed }));
-      else this.persist();
-    });
-    bus.on('style-pending', ({ styleId }) => {
-      const name = this.localized.find((s) => s.id === styleId)?.name ?? styleId;
-      this.noticeQueued(t(this.lang, 'toast.styleQueued', { name }));
+      this.persist();
     });
     bus.on('preset', () => {
       this.panel.refreshValues();
@@ -498,17 +494,6 @@ export class App {
         this.els.sectionChip.textContent = section;
       }
     });
-    bus.on('transition', ({ phase }) => {
-      (this.els.playBtn as HTMLButtonElement).disabled = phase === 'begin';
-      if (phase === 'begin' || phase === 'end') this.queuedNoticeShown = false;
-    });
-  }
-
-  /** One "queued" toast per transition, so a burst of clicks stays quiet. */
-  private noticeQueued(message: string): void {
-    if (this.queuedNoticeShown) return;
-    this.queuedNoticeShown = true;
-    this.toast(message);
   }
 
   private onState(status: string): void {

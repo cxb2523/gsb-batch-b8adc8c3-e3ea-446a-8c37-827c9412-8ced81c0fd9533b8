@@ -46,15 +46,27 @@ export class MusicEngine {
 
   private stylePlugin: StylePlugin | null = null;
   private firstStyle: StylePlugin | null = null;
+  /**
+   * The style instance currently *sounding*. `stylePlugin` is the user's
+   * selected (and UI-visible) style; while a transition is in flight these
+   * differ until the boundary swap lands, at which point they converge again.
+   */
   private instance: StyleInstance | null = null;
   private styleRandom: SeededRandom | null = null;
+  /** Selection the *audible* instance was built from (lags while swapping). */
+  private audibleStyleId: string | null = null;
+  private audibleSeed: string | null = null;
   private seed: string;
   private generatedUntil = 0;
+  /**
+   * True between a style/seed request and the boundary where the audible
+   * instance is swapped. At most ONE transition timer ever exists: requests
+   * made while this is true overwrite `stylePlugin`/`seed` in place and the
+   * pending swap simply reads them when it fires, so a burst of clicks can
+   * neither queue up nor lose its last request.
+   */
   private transitioning = false;
-  /** Latest style/seed request made while a transition was already in flight. */
-  private pendingTarget: { styleId?: string; seed?: string } | null = null;
-  /** Target of the transition currently in flight (kept for cancel/merge). */
-  private transitionTarget: { styleId?: string; seed?: string } | null = null;
+  /** Single in-flight boundary swap (null when no transition is pending). */
   private transitionTimer: ReturnType<typeof setTimeout> | null = null;
   private stopTimer: ReturnType<typeof setTimeout> | null = null;
   private watchdog: ReturnType<typeof setInterval> | null = null;
@@ -184,7 +196,6 @@ export class MusicEngine {
         'audioUnlockFailed',
       );
     }
-    this.applyPendingTarget();
 
     if (!this.instance) this.instantiateStyle();
     const now = this.audio!.ctx.currentTime;
@@ -198,7 +209,10 @@ export class MusicEngine {
 
   pause(): void {
     if (this.state.status !== 'playing') return;
-    this.cancelTransition(false);
+    // If a boundary swap is pending, finish it *now* while the master is still
+    // fading out. On resume the audible instance already matches the selected
+    // style/seed — there is no deferred intent that could be lost or reverted.
+    this.cancelTransition();
     this.scheduler?.stop();
     this.stopWatchdog();
     const audio = this.audio;
@@ -226,7 +240,9 @@ export class MusicEngine {
       );
     }
     const now = this.audio!.ctx.currentTime;
-    this.applyPendingTarget();
+    // Any style/seed change made while paused was applied synchronously and
+    // the old instance was torn down, so instantiate the current selection.
+    if (!this.instance) this.instantiateStyle();
     this.audio!.setFade(1, now + 0.02, 0.15);
     this.scheduler?.start();
     this.state.set('playing');
@@ -234,7 +250,7 @@ export class MusicEngine {
   }
 
   stop(): void {
-    this.cancelTransition(true);
+    this.cancelTransition();
     this.scheduler?.stop();
     this.stopWatchdog();
     if (this.stopTimer) clearTimeout(this.stopTimer);
@@ -272,14 +288,12 @@ export class MusicEngine {
     const s = String(seed).trim();
     if (!s) return;
     if (this.state.status === 'playing') {
-      if (this.transitioning) {
-        // Don't drop the request — land on it when the running transition
-        // reaches its boundary (latest request wins).
-        this.queueTarget({ seed: s });
-        this.eventBus.emit('seed', { seed: s, pending: true });
-        return;
-      }
-      this.beginTransition({ seed: s });
+      // The selection (UI, getState(), future generation) updates at once.
+      // If a boundary swap is already pending it reads this new value when it
+      // fires — the last request always wins and nothing is ever queued.
+      this.seed = s;
+      this.eventBus.emit('seed', { seed: s });
+      this.beginTransition();
       return;
     }
     this.seed = s;
@@ -291,12 +305,12 @@ export class MusicEngine {
   useStyle(styleId: string): void {
     const plugin = this.validateStyle(styleId);
     if (this.state.status === 'playing') {
-      if (this.transitioning) {
-        this.queueTarget({ styleId });
-        this.eventBus.emit('style-pending', { styleId });
-        return;
-      }
-      this.beginTransition({ styleId });
+      // Same single-source-of-truth rule as setSeed(): commit the selection
+      // immediately, defer only the audible swap to the musical boundary.
+      this.stylePlugin = plugin;
+      this.params.init(plugin.id, plugin.parameters);
+      this.eventBus.emit('style', { styleId: plugin.id });
+      this.beginTransition();
       return;
     }
     this.stylePlugin = plugin;
@@ -308,11 +322,18 @@ export class MusicEngine {
 
   setParameter(name: string, value: number | string | boolean): void {
     if (!this.stylePlugin) return;
+    // Always persist against the selected style, so a tweak made while a
+    // boundary swap is pending is picked up when the new instance is built.
     this.params.set(this.stylePlugin.id, name, value);
-    try {
-      this.instance?.setParameter(name, value);
-    } catch (err) {
-      this.eventBus.emit('error', { scope: 'parameter', message: String(err) });
+    // Only forward live to an instance that actually belongs to the selected
+    // style — during a swap the still-audible old instance must not be driven
+    // by the new style's parameters (it is fading out and gets torn down).
+    if (this.audibleStyleId === this.stylePlugin.id) {
+      try {
+        this.instance?.setParameter(name, value);
+      } catch (err) {
+        this.eventBus.emit('error', { scope: 'parameter', message: String(err) });
+      }
     }
     this.eventBus.emit('parameter', { styleId: this.stylePlugin.id, name, value });
   }
@@ -483,7 +504,10 @@ export class MusicEngine {
   }
 
   async dispose(): Promise<void> {
-    this.cancelTransition(true);
+    // The engine is going away: just discard the pending swap — there is no
+    // point landing it, unlike pause/stop where the instance must stay
+    // consistent for a later resume.
+    this.abortTransition();
     this.stop();
     if (this.transitionTimer) clearTimeout(this.transitionTimer);
     if (this.stopTimer) clearTimeout(this.stopTimer);
@@ -542,6 +566,9 @@ export class MusicEngine {
     this.watchdogMisses += 1;
     if (this.watchdogMisses >= 2) {
       this.stopWatchdog();
+      // Same cleanup as a manual pause: land any pending swap so the audible
+      // instance matches the selection before the forced-paused state.
+      this.cancelTransition();
       this.scheduler?.stop();
       this.state.set('paused');
       this.eventBus.emit('error', {
@@ -630,7 +657,10 @@ export class MusicEngine {
     } catch (err) {
       this.eventBus.emit('error', { scope: 'style-start', message: String(err) });
       this.instance = null;
+      return;
     }
+    this.audibleStyleId = plugin.id;
+    this.audibleSeed = this.seed;
   }
 
   private teardownInstance(): void {
@@ -643,6 +673,8 @@ export class MusicEngine {
     }
     this.instance = null;
     this.styleRandom = null;
+    this.audibleStyleId = null;
+    this.audibleSeed = null;
     this.fx.resetAll();
     if (this.audio) this.instruments.stopAll(this.audio.ctx.currentTime + 0.01, 0.05);
     this.scheduler?.queue.clear();
@@ -705,107 +737,108 @@ export class MusicEngine {
 
   // -------------------------------------------------------------------------
   // Graceful transitions (style switch / new seed while playing)
+  //
+  // Invariant: `stylePlugin` + `seed` are the user's current selection and the
+  // UI's source of truth at all times. `instance` is what is actually audible
+  // and only catches up at a musical boundary. Consequently:
+  //   • a request while a transition is pending needs no queue — it overwrites
+  //     the selection and the already-scheduled swap reads the latest values;
+  //   • pause/stop simply execute the pending swap (or cancel it) synchronously,
+  //     so resume can never resurrect a superseded style or seed;
+  //   • at most one timer exists regardless of how fast requests arrive.
   // -------------------------------------------------------------------------
 
-  private beginTransition(target: { styleId?: string; seed?: string }): void {
+  /** Fade budget for one boundary swap (out + in share the master gain). */
+  private static readonly TRANSITION_FADE_OUT = 0.45;
+  private static readonly TRANSITION_FADE_IN = 0.5;
+  /** Longest we may postpone the swap waiting for a musical boundary. */
+  private static readonly TRANSITION_MAX_WAIT = 2.5;
+
+  private beginTransition(): void {
     if (!this.audio || !this.transport.isActive) return;
-    if (target.styleId) this.validateStyle(target.styleId);
+
+    // A boundary swap is already scheduled: the selection has already been
+    // updated by the caller, so that swap will land on the latest request.
+    // Starting a second timer would queue work and let the first one win —
+    // exactly the "last click is swallowed" failure — so do nothing here.
+    if (this.transitioning) return;
+
+    // The audible instance already matches the selection (e.g. the same style
+    // card clicked twice): don't burn a crossfade for nothing.
+    if (this.audibleStyleId === this.stylePlugin?.id && this.audibleSeed === this.seed) return;
 
     const now = this.audio.ctx.currentTime;
     const pos = this.transport.positionAt(now);
     const boundaryRaw = this.instance?.nextBoundary?.(pos) ?? null;
-    const boundary = Math.min(Math.max(boundaryRaw ?? pos + 1.0, pos + 0.6), pos + 4.0);
+    const boundary = Math.min(
+      Math.max(boundaryRaw ?? pos + 1.0, pos + 0.5),
+      pos + MusicEngine.TRANSITION_MAX_WAIT,
+    );
     const audioBoundary = this.transport.audioTimeFor(boundary);
 
     this.transitioning = true;
-    this.transitionTarget = target;
     this.eventBus.emit('transition', { phase: 'begin' });
     // Ring out what is already sounding, dropping not-yet-dispatched events.
     this.scheduler?.queue.clearFrom(boundary - 0.3);
-    this.audio.setFade(0, Math.max(now + 0.03, audioBoundary - 0.9), 0.8);
+    const fadeOutAt = Math.max(now + 0.02, audioBoundary - MusicEngine.TRANSITION_FADE_OUT);
+    this.audio.setFade(0, fadeOutAt, MusicEngine.TRANSITION_FADE_OUT);
 
     const waitMs = Math.max(0, (audioBoundary - now) * 1000 - 25);
     this.transitionTimer = setTimeout(() => {
       this.transitionTimer = null;
-      const a = this.audio;
-      if (!a) {
-        this.transitioning = false;
-        this.transitionTarget = null;
-        return;
-      }
-      const n2 = a.ctx.currentTime;
-      // Anything requested while this transition was in flight lands here too,
-      // so a rapid style/seed change is never silently discarded.
-      const effective: { styleId?: string; seed?: string } = {
-        ...target,
-        ...(this.pendingTarget ?? {}),
-      };
-      this.pendingTarget = null;
-      this.transitionTarget = null;
-      this.instruments.stopAll(n2 + 0.02, 0.05);
-      this.scheduler?.queue.clear();
-      this.teardownInstance();
-      if (effective.styleId) {
-        this.stylePlugin = this.validateStyle(effective.styleId);
-        this.params.init(this.stylePlugin.id, this.stylePlugin.parameters);
-        this.eventBus.emit('style', { styleId: this.stylePlugin.id });
-      }
-      if (effective.seed !== undefined) {
-        this.seed = effective.seed;
-        this.eventBus.emit('seed', { seed: this.seed });
-      }
-      this.generatedUntil = this.transport.isActive ? this.transport.positionAt(n2) : 0;
-      this.instantiateStyle();
-      a.setFade(1, n2 + 0.06, 1.1);
-      this.transitioning = false;
-      this.eventBus.emit('transition', { phase: 'end' });
-      this.scheduler?.start();
-      this.state.set('playing');
+      this.completeTransition();
     }, waitMs);
   }
 
-  /** Remember a request made mid-transition (latest value per field wins). */
-  private queueTarget(target: { styleId?: string; seed?: string }): void {
-    this.pendingTarget = { ...(this.pendingTarget ?? {}), ...target };
+  /**
+   * The single swap point. Reads the *current* selection, so any requests that
+   * arrived while the timer was pending are automatically the ones that land.
+   */
+  private completeTransition(): void {
+    if (!this.transitioning) return;
+    this.transitioning = false;
+    const a = this.audio;
+    if (!a) {
+      this.eventBus.emit('transition', { phase: 'end' });
+      return;
+    }
+    const n2 = a.ctx.currentTime;
+    // Release whatever the old instance still has ringing. The master is at (or
+    // reaching) silence here, so the per-voice ramp is inaudible and click-free.
+    this.instruments.stopAll(n2 + 0.02, 0.05);
+    this.teardownInstance();
+    // Rebuild from the authoritative selection — UI, state and audio converge.
+    this.generatedUntil = this.transport.isActive ? this.transport.positionAt(n2) : 0;
+    this.instantiateStyle();
+    a.setFade(1, n2 + 0.05, MusicEngine.TRANSITION_FADE_IN);
+    this.eventBus.emit('transition', { phase: 'end' });
+    // The scheduler interval is kept running across transitions (only
+    // pause/stop halt it, and they do so after cancelTransition()), so it will
+    // pick up the rebuilt instance on its next tick without being restarted.
   }
 
   /**
-   * Applies a request that was queued while a transition was in flight but
-   * never landed (pause/stop interrupted it). Called from start()/resume() so
-   * the intent survives instead of being thrown away.
+   * Tear down the pending boundary swap and apply the current selection
+   * synchronously, so the audible instance matches the UI before playback can
+   * resume. No-op when no transition is in flight.
    */
-  private applyPendingTarget(): void {
-    const target = this.pendingTarget;
-    if (!target) return;
-    this.pendingTarget = null;
-    if (target.styleId) {
-      this.stylePlugin = this.validateStyle(target.styleId);
-      this.params.init(this.stylePlugin.id, this.stylePlugin.parameters);
-      this.eventBus.emit('style', { styleId: this.stylePlugin.id });
+  private cancelTransition(): void {
+    if (!this.transitioning) return;
+    if (this.transitionTimer) {
+      clearTimeout(this.transitionTimer);
+      this.transitionTimer = null;
     }
-    if (target.seed !== undefined) {
-      this.seed = target.seed;
-      this.eventBus.emit('seed', { seed: this.seed });
-    }
-    this.teardownInstance();
-    if (this.state.status === 'paused') this.generatedUntil = this.pausedPosition();
+    this.completeTransition();
   }
 
-  private cancelTransition(immediate: boolean): void {
+  /** Discard the pending swap without landing it (engine disposal only). */
+  private abortTransition(): void {
     if (!this.transitioning) return;
-    if (this.transitionTimer) clearTimeout(this.transitionTimer);
-    this.transitionTimer = null;
+    if (this.transitionTimer) {
+      clearTimeout(this.transitionTimer);
+      this.transitionTimer = null;
+    }
     this.transitioning = false;
-    // Don't lose what the interrupted transition was heading towards.
-    if (this.transitionTarget) {
-      this.pendingTarget = { ...this.transitionTarget, ...(this.pendingTarget ?? {}) };
-      this.transitionTarget = null;
-    }
-    if (immediate && this.audio) {
-      const now = this.audio.ctx.currentTime;
-      this.instruments.stopAll(now + 0.01, 0.05);
-      this.teardownInstance();
-      this.eventBus.emit('transition', { phase: 'end' });
-    }
+    this.eventBus.emit('transition', { phase: 'end' });
   }
 }

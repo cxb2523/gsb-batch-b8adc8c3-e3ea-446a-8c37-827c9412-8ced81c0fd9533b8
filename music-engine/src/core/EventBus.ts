@@ -4,8 +4,8 @@ import type { EngineErrorCode } from './types';
 export type EngineEventMap = {
   state: { status: string };
   style: { styleId: string };
-  /** `pending` = accepted but queued for the next transition boundary. */
-  seed: { seed: string; pending?: boolean };
+  /** The committed seed selection — always the current value, even mid-swap. */
+  seed: { seed: string };
   parameter: { styleId: string; name: string; value: number | string | boolean };
   preset: { styleId: string; presetId: string };
   error: { scope: string; message: string; code?: EngineErrorCode; params?: Record<string, string> };
@@ -20,10 +20,8 @@ export type EngineEventMap = {
       metadata?: { section?: string; role?: string };
     };
   };
-  /** `queued` = request accepted mid-transition, applied at the boundary. */
-  transition: { phase: 'begin' | 'end' | 'queued' };
-  /** A style switch was accepted mid-transition and queued. */
-  'style-pending': { styleId: string };
+  /** A style/seed swap at a musical boundary is starting / finishing. */
+  transition: { phase: 'begin' | 'end' };
 };
 
 type Listener = (payload: any) => void;

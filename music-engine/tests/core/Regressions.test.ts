@@ -27,7 +27,8 @@ class FlakyResumeContext extends MockAudioContext {
  *  1. background-tab throttling no longer starves the scheduler
  *  2. a stale persisted style id falls back instead of blocking playback
  *  3. ▶ pressed during the stop() wind-down is honoured
- *  4. style/seed requests made mid-transition are queued, never dropped
+ *  4. style/seed requests always converge on the latest selection, across
+ *     every play/pause/resume/stop interleaving (single pending boundary swap)
  */
 
 function ev(id: string, startTime: number): MusicalEvent {
@@ -199,41 +200,51 @@ describe('MusicEngine field fixes', () => {
     await engine.dispose();
   });
 
-  it('a style/seed change made during a transition is queued and lands at the boundary', async () => {
+  it('the latest style/seed request always wins, even when made mid-transition', async () => {
     const mock = new MockAudioContext();
     const log: { id: string; event: MusicalEvent; at: number }[] = [];
     const engine = makeEngine(mock, log);
     await engine.start();
     play(engine, mock, 0.5);
 
-    const pendingStyles: string[] = [];
-    const pendingSeeds: string[] = [];
-    engine.eventBus.on('style-pending', ({ styleId }) => pendingStyles.push(styleId));
-    engine.eventBus.on('seed', ({ seed, pending }) => {
-      if (pending) pendingSeeds.push(seed);
-    });
+    const stylesSeen: string[] = [];
+    const seedsSeen: string[] = [];
+    engine.eventBus.on('style', ({ styleId }) => stylesSeen.push(styleId));
+    engine.eventBus.on('seed', ({ seed }) => seedsSeen.push(seed));
 
-    engine.useStyle('zen'); // transition starts
+    engine.useStyle('zen'); // starts the single boundary swap
     expect((engine as any).transitioning).toBe(true);
 
-    engine.useStyle('pulse'); // requested mid-transition — must not vanish
+    // Two more requests before the boundary: the UI-visible selection tracks
+    // each request synchronously and no extra transition is ever scheduled.
+    engine.useStyle('pulse');
     engine.setSeed('4242');
-    expect(pendingStyles).toEqual(['pulse']);
-    expect(pendingSeeds).toEqual(['4242']);
-    expect((engine as any).pendingTarget).toMatchObject({ styleId: 'pulse', seed: '4242' });
+    const timerAfterBurst = (engine as any).transitionTimer;
+    expect(timerAfterBurst).not.toBeNull();
+    engine.setSeed('9999');
+    // Still the very same timer — requests coalesce, they never pile up.
+    expect((engine as any).transitionTimer).toBe(timerAfterBurst);
 
-    // Let the boundary arrive (≤ 4 s of audio clock) and the timer fire.
-    mock.advance(4.0);
-    await sleep(4200);
+    // The selection (UI + getState) already reflects the last request.
+    expect(engine.getState().styleId).toBe('pulse');
+    expect(engine.getState().seed).toBe('9999');
+    expect(stylesSeen).toEqual(['zen', 'pulse']);
+    expect(seedsSeen).toEqual(['4242', '9999']);
+
+    // Let the boundary arrive (≤ 2.5 s of audio clock) and the timer fire.
+    mock.advance(2.6);
+    await sleep(2800);
     play(engine, mock, 1.0);
 
+    // The audible instance converges on the *last* selection, not the first.
     expect(engine.getState().styleId).toBe('pulse');
-    expect(engine.getState().seed).toBe('4242');
+    expect(engine.getState().seed).toBe('9999');
+    expect((engine as any).transitioning).toBe(false);
     expect(engine.getState().status).toBe('playing');
     await engine.dispose();
   }, 15000);
 
-  it('a transition interrupted by pause still applies its target on resume', async () => {
+  it('a transition interrupted by pause lands its target before resume', async () => {
     const mock = new MockAudioContext();
     const log: { id: string; event: MusicalEvent; at: number }[] = [];
     const engine = makeEngine(mock, log);
@@ -241,8 +252,12 @@ describe('MusicEngine field fixes', () => {
     play(engine, mock, 0.5);
 
     engine.useStyle('zen');
+    expect((engine as any).transitioning).toBe(true);
     engine.pause();
-    expect((engine as any).pendingTarget).toMatchObject({ styleId: 'zen' });
+    // The pending swap is executed immediately, not parked for later.
+    expect((engine as any).transitioning).toBe(false);
+    expect((engine as any).transitionTimer).toBeNull();
+    expect(engine.getState().styleId).toBe('zen');
     await sleep(180);
 
     await engine.resume();
@@ -251,6 +266,164 @@ describe('MusicEngine field fixes', () => {
     play(engine, mock, 0.6);
     await engine.dispose();
   });
+
+  it('pause → switch style/seed → resume plays the new selection, never the old one', async () => {
+    const mock = new MockAudioContext();
+    const log: { id: string; event: MusicalEvent; at: number }[] = [];
+    const engine = makeEngine(mock, log);
+    await engine.start();
+    play(engine, mock, 0.5);
+
+    engine.pause();
+    await sleep(180);
+    expect(engine.getState().status).toBe('paused');
+
+    // Changes while paused apply synchronously and tear the old instance down.
+    engine.useStyle('zen');
+    engine.setSeed('31337');
+    expect(engine.getState().styleId).toBe('zen');
+    expect(engine.getState().seed).toBe('31337');
+    expect((engine as any).instance).toBeNull();
+
+    await engine.resume();
+    expect(engine.getState().styleId).toBe('zen');
+    expect(engine.getState().seed).toBe('31337');
+    play(engine, mock, 1.0);
+    // Everything generated after resume belongs to the new selection.
+    const zenEvents = log.filter((l) => l.event.metadata?.sourcePlugin === 'zen');
+    expect(zenEvents.length).toBeGreaterThan(0);
+    await engine.dispose();
+  });
+
+  it('rapid style/seed double-switch followed by pause/resume keeps the last choice', async () => {
+    const mock = new MockAudioContext();
+    const log: { id: string; event: MusicalEvent; at: number }[] = [];
+    const engine = makeEngine(mock, log);
+    await engine.start();
+    play(engine, mock, 0.5);
+
+    engine.useStyle('zen'); // first choice — swap pending
+    engine.useStyle('pulse'); // second choice — must not be swallowed
+    engine.setSeed('555');
+    engine.pause(); // interrupts before the boundary
+    await sleep(180);
+
+    expect(engine.getState().styleId).toBe('pulse');
+    expect(engine.getState().seed).toBe('555');
+
+    await engine.resume();
+    play(engine, mock, 1.0);
+    expect(engine.getState().styleId).toBe('pulse');
+    expect(engine.getState().seed).toBe('555');
+    // No zen music survives the interrupted swap.
+    expect(log.filter((l) => l.event.metadata?.sourcePlugin === 'zen')).toEqual([]);
+    await engine.dispose();
+  });
+
+  it('a seed switch while playing changes the audible stream at the boundary', async () => {
+    const mock = new MockAudioContext();
+    const log: { id: string; event: MusicalEvent; at: number }[] = [];
+    const engine = makeEngine(mock, log);
+    await engine.start();
+    play(engine, mock, 0.5);
+
+    engine.setSeed('4242');
+    expect(engine.getState().seed).toBe('4242'); // committed immediately
+    mock.advance(2.6);
+    await sleep(2800);
+    play(engine, mock, 1.0);
+    expect((engine as any).transitioning).toBe(false);
+    expect(engine.getState().seed).toBe('4242');
+    expect(engine.getState().status).toBe('playing');
+    await engine.dispose();
+  }, 15000);
+
+  it('stop during a transition leaves no pending swap; restart uses the current selection', async () => {
+    const mock = new MockAudioContext();
+    const log: { id: string; event: MusicalEvent; at: number }[] = [];
+    const engine = makeEngine(mock, log);
+    await engine.start();
+    play(engine, mock, 0.5);
+
+    engine.useStyle('zen');
+    engine.setSeed('8080');
+    engine.stop();
+    expect((engine as any).transitioning).toBe(false);
+    expect((engine as any).transitionTimer).toBeNull();
+    await sleep(260);
+    expect(engine.getState().status).toBe('idle');
+
+    await engine.start();
+    expect(engine.getState().styleId).toBe('zen');
+    expect(engine.getState().seed).toBe('8080');
+    play(engine, mock, 1.0);
+    expect(log.filter((l) => l.event.metadata?.sourcePlugin === 'zen').length).toBeGreaterThan(0);
+    await engine.dispose();
+  });
+
+  it('transitions stay bounded: one timer, capped wait and capped crossfade', async () => {
+    const mock = new MockAudioContext();
+    const log: { id: string; event: MusicalEvent; at: number }[] = [];
+    const engine = makeEngine(mock, log);
+    await engine.start();
+    play(engine, mock, 0.5);
+
+    const timers = new Set<unknown>();
+    for (let i = 0; i < 10; i++) {
+      engine.setSeed(String(1000 + i));
+      if ((engine as any).transitionTimer) timers.add((engine as any).transitionTimer);
+    }
+    // A burst of requests never creates more than one pending swap.
+    expect(timers.size).toBe(1);
+    expect(engine.getState().seed).toBe('1009');
+
+    const Ctor = MusicEngine as unknown as Record<string, number>;
+    expect(Ctor.TRANSITION_MAX_WAIT).toBeLessThanOrEqual(2.5);
+    expect(Ctor.TRANSITION_FADE_OUT + Ctor.TRANSITION_FADE_IN).toBeLessThanOrEqual(1);
+
+    mock.advance(2.6);
+    await sleep(2800);
+    expect((engine as any).transitioning).toBe(false);
+    expect((engine as any).transitionTimer).toBeNull();
+    await engine.dispose();
+  }, 15000);
+
+  it('re-selecting the current style/seed does not start a pointless crossfade', async () => {
+    const mock = new MockAudioContext();
+    const log: { id: string; event: MusicalEvent; at: number }[] = [];
+    const engine = makeEngine(mock, log);
+    await engine.start();
+    play(engine, mock, 0.5);
+
+    engine.useStyle('pulse'); // already selected
+    engine.setSeed('777'); // the seed the engine started with
+    expect((engine as any).transitioning).toBe(false);
+    expect((engine as any).transitionTimer).toBeNull();
+    await engine.dispose();
+  });
+
+  it('a forced pause (watchdog) mid-transition lands the selection instead of orphaning the swap', async () => {
+    const mock = new FlakyResumeContext();
+    const log: { id: string; event: MusicalEvent; at: number }[] = [];
+    const engine = makeEngine(mock, log);
+    await engine.start();
+    play(engine, mock, 0.5);
+
+    engine.useStyle('zen');
+    expect((engine as any).transitioning).toBe(true);
+
+    // The system suspends the context and the watchdog can't recover it.
+    mock.allowResume = false;
+    mock.state = 'suspended';
+    await sleep(5200);
+
+    expect(engine.getState().status).toBe('paused');
+    expect((engine as any).transitioning).toBe(false);
+    expect((engine as any).transitionTimer).toBeNull();
+    // The selection the user asked for is committed, not stranded in a timer.
+    expect(engine.getState().styleId).toBe('zen');
+    await engine.dispose();
+  }, 20000);
 });
 
 describe('iOS / mobile audio robustness', () => {
