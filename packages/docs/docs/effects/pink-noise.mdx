@@ -81,6 +81,30 @@ export default PinkNoise;
 
 </Tabs>
 
+## Controls
+
+export const items = [
+  {
+    prop: "Buffer Size",
+    type: "number",
+    default: "4096",
+    description:
+      "How many samples each generated block contains (clamped to 1 - 65536).",
+  },
+];
+
+<PropsTable items={items} />
+
+### Buffer Size
+
+```ts
+const pinkNoise = await createPinkNoiseNode(context, 4096);
+
+// Change the block length while the node is running. The next generated
+// block — and every block after it — matches the new length.
+pinkNoise.setBufferSize(1024);
+```
+
 ## Notes
 
 We still generate a random number from `-1` to `1`, but it distributes the them so they “sound” more equal. Low end frequencies tend to get highlighted more, creating deeper mellow sounds.

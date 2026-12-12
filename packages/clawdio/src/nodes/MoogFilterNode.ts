@@ -21,15 +21,19 @@ const createMoogNode = async (
 ) => {
   let nodeRef: AudioWorkletNode | null = null;
 
-  // Setter functions to communicate with worklet params
+  // Setter functions to communicate with worklet params.
+  // Values are clamped here as well as inside the worklet/Rust module so the
+  // main thread never posts an invalid parameter.
   const setResonance = (newResonance: number) => {
-    if (!nodeRef) return;
-    nodeRef.port.postMessage({ type: "set-resonance", data: newResonance });
+    if (!nodeRef || !Number.isFinite(newResonance)) return;
+    const clamped = Math.min(10, Math.max(0, newResonance));
+    nodeRef.port.postMessage({ type: "set-resonance", data: clamped });
   };
 
   const setCutoff = (newCutoff: number) => {
-    if (!nodeRef) return;
-    nodeRef.port.postMessage({ type: "set-cutoff", data: newCutoff });
+    if (!nodeRef || !Number.isFinite(newCutoff)) return;
+    const clamped = Math.min(1, Math.max(0, newCutoff));
+    nodeRef.port.postMessage({ type: "set-cutoff", data: clamped });
   };
 
   // Create the node and return it

@@ -21,15 +21,19 @@ const createBitcrusherNode = async (
 ) => {
   let nodeRef: AudioWorkletNode | null = null;
 
-  // Setter functions to communicate with worklet params
+  // Setter functions to communicate with worklet params.
+  // Values are clamped here as well as inside the worklet/Rust module so the
+  // main thread never posts an invalid parameter.
   const setBits = (newBits: number) => {
-    if (!nodeRef) return;
-    nodeRef.port.postMessage({ type: "set-bits", data: newBits });
+    if (!nodeRef || !Number.isFinite(newBits)) return;
+    const clamped = Math.round(Math.min(32, Math.max(1, newBits)));
+    nodeRef.port.postMessage({ type: "set-bits", data: clamped });
   };
 
   const setNormfreq = (newFreq: number) => {
-    if (!nodeRef) return;
-    nodeRef.port.postMessage({ type: "set-normfreq", data: newFreq });
+    if (!nodeRef || !Number.isFinite(newFreq)) return;
+    const clamped = Math.min(1, Math.max(0, newFreq));
+    nodeRef.port.postMessage({ type: "set-normfreq", data: clamped });
   };
 
   // Create the node and return it

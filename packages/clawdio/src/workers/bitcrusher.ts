@@ -24,6 +24,22 @@ export interface BitcrusherEventSetNormfreq
 
 export type BitcrusherOptions = {
   bits: number;
+  normfreq?: number;
+};
+
+// Mirror the bounds enforced inside the Rust module so invalid messages are
+// rejected before they ever cross into WASM.
+const MIN_BITS = 1;
+const MAX_BITS = 32;
+
+const sanitizeBits = (bits: number) => {
+  if (!Number.isFinite(bits)) return undefined;
+  return Math.round(Math.min(MAX_BITS, Math.max(MIN_BITS, bits)));
+};
+
+const sanitizeNormfreq = (normfreq: number) => {
+  if (!Number.isFinite(normfreq)) return undefined;
+  return Math.min(1, Math.max(0, normfreq));
 };
 
 class BitcrusherWorklet extends AudioWorkletProcessor {
@@ -49,17 +65,27 @@ class BitcrusherWorklet extends AudioWorkletProcessor {
 
     if (event.type === "init-module") {
       const { bits } = event.data;
-      this.bits = bits;
-      this.worklet = BitcrusherModule.new(bits);
+      this.bits = sanitizeBits(bits) ?? this.bits;
+      if (event.data.normfreq !== undefined) {
+        this.normfreq = sanitizeNormfreq(event.data.normfreq) ?? this.normfreq;
+      }
+      this.worklet = BitcrusherModule.new(this.bits);
     }
 
     // Setters for internal properties (since we can't mutate this directly)
     if (event.type === "set-bits") {
-      this.bits = event.data;
-      // @TODO: Update the underylinng module
+      const next = sanitizeBits(event.data);
+      if (next === undefined) return;
+      this.bits = next;
+      // Forward the new bit depth to the running WASM module so the next
+      // rendered block immediately uses the new quantization resolution.
+      this.worklet?.set_bits(this.bits);
     }
     if (event.type === "set-normfreq") {
-      this.normfreq = event.data;
+      const next = sanitizeNormfreq(event.data);
+      if (next === undefined) return;
+      // normfreq is read fresh on every process() call below.
+      this.normfreq = next;
     }
   };
 
@@ -72,7 +98,8 @@ class BitcrusherWorklet extends AudioWorkletProcessor {
         // We check again since TS insists (and maybe it changes over course of loop?)
         if (this.worklet == null) return true;
 
-        // Process samples using Rust WASM module
+        // Process samples using Rust WASM module. normfreq is passed on every
+        // block so the latest value is always applied.
         const processing = this.worklet.process(inputSamples, this.normfreq);
 
         // Make sure you loop through each output value and assign it manually
@@ -82,8 +109,6 @@ class BitcrusherWorklet extends AudioWorkletProcessor {
         );
       });
     });
-
-    // outputs = inputs;
 
     return true;
   }

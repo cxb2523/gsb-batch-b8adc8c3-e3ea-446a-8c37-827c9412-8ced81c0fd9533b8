@@ -26,6 +26,16 @@ export type MoogOptions = {
   resonance: number;
 };
 
+const sanitizeCutoff = (cutoff: number) => {
+  if (!Number.isFinite(cutoff)) return undefined;
+  return Math.min(1, Math.max(0, cutoff));
+};
+
+const sanitizeResonance = (resonance: number) => {
+  if (!Number.isFinite(resonance)) return undefined;
+  return Math.min(10, Math.max(0, resonance));
+};
+
 class MoogWorklet extends AudioWorkletProcessor {
   worklet: MoogModule | null = null;
   cutoff = 0.065;
@@ -48,17 +58,27 @@ class MoogWorklet extends AudioWorkletProcessor {
     initWasm(event as AudioWorkletInitWasmEvent, init, this.port);
 
     if (event.type === "init-module") {
-      const { cutoff = 0.065, resonance = 3.5 } = event.data;
+      const cutoff = sanitizeCutoff(event.data.cutoff) ?? this.cutoff;
+      const resonance = sanitizeResonance(event.data.resonance) ?? this.resonance;
+      this.cutoff = cutoff;
+      this.resonance = resonance;
       this.worklet = MoogModule.new(cutoff, resonance);
     }
 
     // Setters for internal properties (since we can't mutate this directly)
     if (event.type === "set-cutoff") {
-      this.cutoff = event.data;
-      // @TODO: Update the underylinng module
+      const next = sanitizeCutoff(event.data);
+      if (next === undefined) return;
+      this.cutoff = next;
+      // Forward to the running filter so the next rendered block uses the
+      // new cutoff immediately while preserving the filter's pole state.
+      this.worklet?.set_cutoff(this.cutoff);
     }
     if (event.type === "set-resonance") {
-      this.resonance = event.data;
+      const next = sanitizeResonance(event.data);
+      if (next === undefined) return;
+      this.resonance = next;
+      this.worklet?.set_resonance(this.resonance);
     }
   };
 
@@ -81,8 +101,6 @@ class MoogWorklet extends AudioWorkletProcessor {
         );
       });
     });
-
-    // outputs = inputs;
 
     return true;
   }
