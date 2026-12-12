@@ -14,12 +14,16 @@ export function createSession(search = location.search) {
   const room = normalizeRoomCode(params.get("coopRoom") ?? params.get("room") ?? "");
   const wanted = params.get("coop");
   const relayOverride = params.get("coopRelay");
+  // The Rejoin button reloads with coopRejoin=1: this is the same player coming back, so the pump may retry a
+  // room-full refusal while the seat their old connection left behind is reclaimed.
+  const rejoin = room && wanted === "join" && params.get("coopRejoin") === "1";
 
   const session = {
     version: VERSION,
     /** "host", "guest", or null when playing solo. */
     mode: room && wanted === "host" ? "host" : room && wanted === "join" ? "guest" : null,
     room,
+    rejoin,
     relay: pickRelay(relayOverride),
     relayParam: relayOverride && isLoopback(relayOverride) ? `&coopRelay=${encodeURIComponent(relayOverride)}` : "",
     // A relay named in an invite is only used after the guest agrees to switch.

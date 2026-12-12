@@ -113,21 +113,40 @@ const reloadWithRelay = (relay) => {
 
 /** What each button and field on the card does. */
 function actions(session) {
+  // Navigation actions tear the page down; a rapid double click (or a double-tap) must not fire two navigations or
+  // start two join attempts. The lock is short because the new page usually takes over within a few hundred ms.
+  let navLockedUntil = 0;
+  const navOnce = (fire) => {
+    const now = Date.now();
+    if (now < navLockedUntil) return;
+    navLockedUntil = now + 1500;
+    fire();
+  };
   return {
-    host: () => go(landingUrl(`coop=host&coopRoom=${createRoomCode()}${session.relayParam}`)),
+    host: () =>
+      navOnce(() => go(landingUrl(`coop=host&coopRoom=${createRoomCode()}${session.relayParam}`))),
     join: (text) => {
       const code = normalizeRoomCode(text);
-      if (code) go(landingUrl(`coop=join&coopRoom=${code}${session.relayParam}`));
+      if (code) navOnce(() => go(landingUrl(`coop=join&coopRoom=${code}${session.relayParam}`)));
       else session.notice = T.notRoomCode;
     },
     copyLink: () => copy(session, inviteLink(session), "copiedLinkAt"),
     copyCode: () => copy(session, session.room, "copiedCodeAt"),
-    leave: () => {
-      session.pump?.postMessage({ type: "close" });
-      go(location.pathname);
-    },
+    leave: () =>
+      navOnce(() => {
+        session.pump?.postMessage({ type: "close" });
+        go(location.pathname);
+      }),
     startNow: () => (session.startAlone = true),
-    rejoin: () => location.reload(),
+    waitForPlayers: () => (session.startAlone = false),
+    // Same tab keeps the sessionStorage guest id, so the relay returns the same seat (colour) and the saved name is
+    // re-sent. coopRejoin tells the pump to keep retrying a room-full refusal while the old seat is reclaimed.
+    rejoin: () =>
+      navOnce(() => {
+        const url = new URL(location.href);
+        url.searchParams.set("coopRejoin", "1");
+        location.assign(url.href);
+      }),
     openUpdate: () => window.open(session.update?.url, "_blank", "noopener"),
     openRelayGuide: () => window.open(`${RELAY_GUIDE.replace("#", LANG_QUERY)}`, "_blank", "noopener"),
     goToHost: () => moveToHost(session, "button"),

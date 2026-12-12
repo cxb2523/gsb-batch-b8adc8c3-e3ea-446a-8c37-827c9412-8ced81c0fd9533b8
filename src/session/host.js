@@ -6,8 +6,8 @@ import { SLOT } from "../engine/builds.js";
 import { EngineMemory, NORMAL_SPEED } from "../engine/memory.js";
 import { devmapZone, gameSettings, insertBeforeDevmap, latestView, screen as pageScreen } from "../game/page.js";
 import { send } from "../net/pump.js";
-import { broadcastLobby } from "./lobby.js";
-import { guest, sendGameInfo } from "./messages.js";
+import { broadcastLobby, hostRoster, startAssessment } from "./lobby.js";
+import { guest, guestLive, sendGameInfo } from "./messages.js";
 
 // The server tells loopback clients apart by qport alone (every loopback address looks the same to it) and refuses
 // a connect that reuses an active client's qport. The host's own client takes a fixed low value; guests pick from
@@ -21,6 +21,9 @@ const STATE_REPEAT_MS = 2000;
 const KICK_AFTER_LEFT_MS = 15000;
 const KICK_SPACING_MS = 15000;
 const MAX_KICKS = 4;
+// While a retired seat's row is still shown (the player may Rejoin), ask the relay to reclaim the socket now and
+// then at this spacing if it has not taken effect yet.
+const EVICT_RETRY_MS = 10000;
 // pm_flags bit set while the player's view is a fixed camera (the level intro, the end-of-game scoreboard). Guests
 // must not be sent there: it hangs above the map, and a guest teleported to it falls to its death.
 const FIXED_CAMERA = 0x400;
@@ -74,7 +77,9 @@ export function hostTick(session) {
     if (slot || session.guests.has(seat)) guest(session, seat).slot = slot;
   }
   const all = [...session.guests.values()];
+  reconcileLiveness(session, all, now);
   const present = all.filter((g) => g.present);
+  session.peer = present.length > 0;
   const active = (g) => g.slot?.state === SLOT.active;
   const phase = (g) => g.state?.phase;
 
@@ -86,11 +91,15 @@ export function hostTick(session) {
     sendWhenChanged(session, g, "state", state, now);
   }
 
-  // Hold the host's start while players are on their way, so everyone spawns together.
-  session.gate = screen === "ready" && !session.startAlone && present.some((g) => !active(g) && !["ended", "failed"].includes(phase(g)));
+  // One roster drives both the broadcast and the start decision, so the warning names exactly the rows the host sees.
+  const lobby = hostRoster(session, now);
+  session.startAssessment = startAssessment(lobby);
+  // Hold the host's start while seats are still loading/connecting or belong to a lost player. Free seats do not
+  // count: the host may start with fewer than four. The card explains which seats wait and offers "Start now".
+  session.gate = screen === "ready" && !session.startAlone && session.startAssessment.blockers.length > 0;
 
   // vel.gg keeps a loaded map frozen behind "click to start"; a joining guest needs the server running.
-  const joining = present.some((g) => ["waiting-host", ...CONNECTING].includes(phase(g)));
+  const joining = present.some((g) => ["waiting-host", ...CONNECTING, "rejoining"].includes(phase(g)));
   if (engine && joining && screen === "ready" && !session.introReleased && engine.int(session.build.introState) === 1) {
     session.introReleased = true;
     engine.Module._KB_Input?.(7, 1, 0);
@@ -101,7 +110,7 @@ export function hostTick(session) {
   // the next round.
   coopWait(session, screen === "playing" ? 0 : 1);
   syncPause(session, present, active, phase, screen);
-  broadcastLobby(session);
+  broadcastLobby(session, lobby);
 
   const view = latestView();
   if (present.some(active) && view && view.ms !== session.sentViewMs && !(view.flags & FIXED_CAMERA)) {
@@ -112,9 +121,43 @@ export function hostTick(session) {
   for (const g of all) kickIfStale(session, g, phase(g), now);
 }
 
+/**
+ * Reconciles relay presence with the guest page's own heartbeat. A socket can stay open at the relay after the page
+ * behind it crashed or the route dropped without a close frame; its record would otherwise stay "present" and the
+ * roster would sit on "ready"/"loading" forever while the seat is really empty.
+ *
+ * A silent present record is retired once (the row switches to "disconnected", the start gate keeps the seat and the
+ * relay is asked to reclaim the socket). The record, its name and its seat are kept so the same player's Rejoin
+ * comes back to the same row and colour. Already-out records retry the relay evict at a slow cadence.
+ */
+function reconcileLiveness(session, all, now) {
+  for (const g of all) {
+    if (g.present) {
+      if (guestLive(g, now, session)) {
+        g.goneAt = 0;
+        g.evictAt = 0;
+        continue;
+      }
+      g.goneAt = now;
+      g.present = false;
+      g.leftAt = now;
+      g.pause = false;
+      session.sentLobby = null;
+      session.note(`player ${g.seat + 1} stopped answering; reclaiming seat`);
+      g.evictAt = now;
+      send(session, { t: "evict", seat: g.seat });
+      continue;
+    }
+    if (g.goneAt && now - (g.evictAt ?? 0) > EVICT_RETRY_MS) {
+      g.evictAt = now;
+      send(session, { t: "evict", seat: g.seat });
+    }
+  }
+}
+
 /** The level script's start barrier (vel.gg's KB_CoopWait): holds while any bit of the mask is set. */
 function coopWait(session, mask) {
-  const wait = session.engine?.Module._KB_CoopWait;
+  const wait = session.engine?.Module?._KB_CoopWait;
   if (!wait || session.coopWaitMask === mask) return;
   wait(mask);
   session.coopWaitMask = mask;

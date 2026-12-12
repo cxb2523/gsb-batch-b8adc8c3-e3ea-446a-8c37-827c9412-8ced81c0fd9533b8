@@ -3,7 +3,7 @@
 import { MAX_GUESTS } from "../../relay/src/protocol.js";
 import { currentHorde, currentSlug, currentZone, MAP_NAMES, MAP_SLUGS, screen as pageScreen } from "../game/page.js";
 import { AIM_SPEEDS } from "../input/gamepad.js";
-import { guestRoster, hostRoster } from "../session/lobby.js";
+import { guestRoster, hostRoster, startAssessment } from "../session/lobby.js";
 import { validSeat } from "../session/session.js";
 import { DEFAULT_RELAY } from "../util/relay.js";
 import { cleanName } from "../util/settings.js";
@@ -81,10 +81,42 @@ function hostSection(session, blocks, roster, screen) {
   });
   blocks.push({ kind: "steps", steps: T.stepsHost, current: step });
 
-  if (!mapOpen) blocks.push({ kind: "callout", tone: "info", text: T.pickMap });
-  else if (session.gate) blocks.push({ kind: "callout", tone: "wait", text: T.gate, buttons: [{ act: "startNow", label: T.startNow }] });
-  else if (screen === "ready" && !onTheWay && roster.some((p) => !p.host && p.status === "ready")) blocks.push({ kind: "callout", tone: "ok", text: T.allIn });
-  else if (onTheWay && screen === "playing") blocks.push({ kind: "callout", tone: "info", text: T.latecomers });
+  if (screen === "ready") {
+    // The start screen is where the host's click is guarded (holdStart reads session.gate). The card names every
+    // seat still loading or lost, so the host never starts over a ghost row without an explicit choice.
+    const assessment = startAssessment({ players: roster });
+    const nameOf = (b) => cleanName(b.name) || T.player(b.n);
+    const allNames = assessment.blockers.map(nameOf).join(", ");
+    const lostNames = assessment.lostList.map(nameOf).join(", ");
+    const waitNames = assessment.waiting.map(nameOf).join(", ");
+    if (assessment.blockers.length > 0 && !session.startAlone) {
+      let text;
+      let tone = "wait";
+      if (assessment.lost && assessment.waiting.length > 0) {
+        tone = "bad";
+        text = T.startBlockedMixed(lostNames, waitNames);
+      } else if (assessment.lost) {
+        tone = "bad";
+        text = T.startBlockedLost(lostNames);
+      } else {
+        text = T.startBlockedWaiting(waitNames);
+      }
+      blocks.push({ kind: "callout", tone, text, buttons: [{ act: "startNow", label: T.startNow }] });
+    } else if (assessment.blockers.length > 0 && session.startAlone) {
+      blocks.push({
+        kind: "callout",
+        tone: "bad",
+        text: T.startWithout(allNames),
+        buttons: [{ act: "waitForPlayers", label: T.waitForPlayers, style: "ghost" }],
+      });
+    } else if (!onTheWay && roster.some((p) => !p.host && p.status === "ready")) {
+      blocks.push({ kind: "callout", tone: "ok", text: T.allIn });
+    }
+  } else if (!mapOpen) {
+    blocks.push({ kind: "callout", tone: "info", text: T.pickMap });
+  } else if (onTheWay && screen === "playing") {
+    blocks.push({ kind: "callout", tone: "info", text: T.latecomers });
+  }
   if (session.paused) blocks.push({ kind: "callout", tone: "wait", text: session.menuOpen ? T.pausedYou : T.pausedBy });
   if (onSharedRelay(session) && screen !== "playing") blocks.push({ kind: "callout", tone: "info", text: T.relayPitchHost, buttons: relayButtons() });
 

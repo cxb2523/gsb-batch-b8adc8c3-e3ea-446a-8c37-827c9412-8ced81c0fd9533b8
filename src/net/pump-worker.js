@@ -12,13 +12,20 @@ const POLL_MS = 1;
 const FLUSH_MS = 4;
 const INBOX_LIMIT = 512;
 const PING_MS = 2000;
+const RETRY_MAX_MS = 5000;
+// A Rejoin may race the dead socket/seat the old page left behind; the relay reclaims it within seconds, so retry a
+// room-full refusal for a bounded time instead of giving up on the first 4004 and stranding the player.
+const REJOIN_FULL_TRIES = 12;
 
 const state = {
   role: null,
   url: null,
   socket: null,
   closed: false,
+  rejoin: false,
   retries: 0,
+  fullRetries: 0,
+  retryTimer: null,
   readers: [],
   writer: null,
   ports: {},
@@ -30,7 +37,7 @@ const state = {
   outbox: [],
   lastFlush: 0,
   looping: false,
-  stats: { packetsOut: 0, packetsIn: 0, bytesOut: 0, bytesIn: 0, framesOut: 0, framesIn: 0, dropped: 0, lost: 0, rtt: null, rtts: {} },
+  stats: { packetsOut: 0, packetsIn: 0, bytesOut: 0, bytesIn: 0, framesOut: 0, framesIn: 0, dropped: 0, lost: 0, rtt: null, rtts: {}, seatAt: {} },
 };
 const hosting = () => state.role === "host";
 const post = (message) => self.postMessage(message);
@@ -39,7 +46,9 @@ self.onmessage = ({ data: message }) => {
   switch (message.type) {
     case "connect":
       state.role = message.role;
+      state.rejoin = Boolean(message.rejoin);
       state.url = relaySocketUrl(message.relay, message.room, message.role, message.guestId);
+      clearRetry();
       open();
       loop();
       break;
@@ -65,6 +74,7 @@ self.onmessage = ({ data: message }) => {
       break;
     case "close":
       state.closed = true;
+      clearRetry();
       try {
         state.socket?.close(1000, "bye");
       } catch {
@@ -74,6 +84,25 @@ self.onmessage = ({ data: message }) => {
   }
 };
 
+function clearRetry() {
+  if (state.retryTimer != null) {
+    clearTimeout(state.retryTimer);
+    state.retryTimer = null;
+  }
+}
+
+function scheduleRetry(delay) {
+  if (state.closed || state.retryTimer != null) return;
+  state.retryTimer = setTimeout(() => {
+    state.retryTimer = null;
+    open();
+  }, delay);
+}
+
+function backoffDelay() {
+  return Math.min(RETRY_MAX_MS, 250 * 2 ** state.retries);
+}
+
 function open() {
   if (state.closed) return;
   let socket;
@@ -81,7 +110,8 @@ function open() {
     socket = new WebSocket(state.url);
   } catch (error) {
     post({ type: "socket", state: "error", reason: String(error?.message ?? error) });
-    retry();
+    state.retries += 1;
+    scheduleRetry(backoffDelay());
     return;
   }
   socket.binaryType = "arraybuffer";
@@ -89,34 +119,57 @@ function open() {
   post({ type: "socket", state: "connecting" });
   socket.onopen = () => {
     state.retries = 0;
+    state.fullRetries = 0;
     post({ type: "socket", state: "open" });
   };
   socket.onmessage = ({ data }) => (typeof data === "string" ? onText(data) : onBinary(data));
   socket.onclose = (event) => {
-    if (state.socket === socket) state.socket = null;
+    // A stale socket (replaced by a newer one) must not touch the current connection's state or schedule retries.
+    if (state.socket !== socket) return;
+    state.socket = null;
     post({ type: "socket", state: "closed", code: event.code, reason: event.reason });
-    // 4001: another tab took this seat; 4004: the room is full. Retrying would not help either.
-    if (event.code === 4001 || event.code === 4004) state.closed = true;
-    // 4005: the relay is out of its daily allowance; check again now and then instead of hammering it.
-    else if (event.code === 4005) setTimeout(open, 60000);
-    else retry();
+    handleCloseCode(event.code);
   };
   socket.onerror = () => {};
 }
 
-function retry() {
-  if (state.closed) return;
-  setTimeout(open, Math.min(5000, 250 * 2 ** state.retries));
+function handleCloseCode(code) {
+  // 4001: another tab took this seat; 4002: the room/host reclaimed the seat; the card offers Rejoin (a reload).
+  if (code === 4001 || code === 4002) {
+    state.closed = true;
+    return;
+  }
+  // 4004: the room is full. A first join stops; a Rejoin keeps trying briefly while the old seat is reclaimed.
+  if (code === 4004) {
+    if (state.rejoin && state.fullRetries < REJOIN_FULL_TRIES) {
+      state.fullRetries += 1;
+      scheduleRetry(Math.min(2000, 300 * 2 ** Math.min(state.fullRetries, 3)));
+      return;
+    }
+    state.closed = true;
+    post({ type: "joinFailed", reason: "full" });
+    return;
+  }
+  // 4005: the relay is out of its daily allowance; check again now and then instead of hammering it.
+  if (code === 4005) {
+    scheduleRetry(60000);
+    return;
+  }
+  // Any other drop (network, relay restart, 1006): reconnect with exponential backoff.
   state.retries += 1;
+  scheduleRetry(backoffDelay());
 }
 
 function onBinary(data) {
   const items = hosting() ? decodeSeatPackets(data) : decodePackets(data)?.map((packet) => ({ seat: 0, packet }));
   if (!items) return;
   state.stats.framesIn += 1;
+  const seenAt = Date.now();
   for (const item of items) {
     state.stats.packetsIn += 1;
     state.stats.bytesIn += item.packet.byteLength;
+    // Any inbound frame tagged with a seat is proof that seat's connection is alive (survives page timer throttling).
+    if (hosting() && Number.isInteger(item.seat)) state.stats.seatAt[item.seat] = seenAt;
     const command = connectionlessCommand(item.packet);
     if (command && state.dropCommands.includes(command)) continue;
     state.inbox.push(item);
@@ -132,6 +185,7 @@ function onText(text) {
   const message = parseControl(text);
   if (!message) return;
   if (message.t === "ping") {
+    if (hosting() && Number.isInteger(message.from)) state.stats.seatAt[message.from] = Date.now();
     sendText(hosting() ? { t: "pong", ts: message.ts, to: message.from } : { t: "pong", ts: message.ts });
   } else if (message.t === "pong") {
     if (typeof message.ts !== "number") return;
@@ -144,14 +198,20 @@ function onText(text) {
       state.stats.rtt = rtt;
     }
   } else {
+    // Relay/peer control (welcome, peer, lobby, state, error including "room_full") goes to the page session.
+    if (hosting() && Number.isInteger(message.from)) state.stats.seatAt[message.from] = Date.now();
     post({ type: "control", message });
   }
 }
 
 function sendText(message) {
   if (state.socket?.readyState !== WebSocket.OPEN) return false;
-  state.socket.send(JSON.stringify(message));
-  return true;
+  try {
+    state.socket.send(JSON.stringify(message));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function flush(now) {
@@ -211,7 +271,10 @@ function pump() {
 async function loop() {
   if (state.looping) return;
   state.looping = true;
-  const tick = new Int32Array(new SharedArrayBuffer(4));
+  // SharedArrayBuffer (and Atomics.waitAsync) need a cross-origin-isolated context; the real vel.gg page is one, but
+  // fall back to a plain timer sleep everywhere else instead of crashing the pump loop at startup.
+  const shared = typeof SharedArrayBuffer !== "undefined";
+  const tick = shared ? new Int32Array(new SharedArrayBuffer(4)) : null;
   let lastPing = 0;
   let lastStats = 0;
   while (!state.closed) {
@@ -223,10 +286,10 @@ async function loop() {
     }
     if (now - lastStats >= 1000) {
       lastStats = now;
-      post({ type: "stats", stats: { ...state.stats, rtts: { ...state.stats.rtts }, inbox: state.inbox.length } });
+      post({ type: "stats", stats: { ...state.stats, rtts: { ...state.stats.rtts }, seatAt: { ...state.stats.seatAt }, inbox: state.inbox.length } });
     }
     // Atomics.waitAsync gives ~1 ms sleeps where setTimeout would be clamped.
-    const wait = Atomics.waitAsync ? Atomics.waitAsync(tick, 0, 0, POLL_MS) : null;
+    const wait = shared && typeof Atomics !== "undefined" && Atomics.waitAsync ? Atomics.waitAsync(tick, 0, 0, POLL_MS) : null;
     if (wait?.async) await wait.value;
     else await new Promise((resolve) => setTimeout(resolve, POLL_MS));
   }

@@ -14,10 +14,21 @@ import {
   isPeerMessage,
   parseControl,
 } from "./protocol.js";
+import { allocateSeat } from "./seats.js";
 import { json } from "./http.js";
 import { UsageTally } from "./usage.js";
 
-const CLOSE = { replaced: 4001, protocol: 4003, full: 4004, tooBig: 1009 };
+// 4002 is ours: the room (or the host on behalf of the room) reclaimed a seat whose socket looked dead.
+const CLOSE = { replaced: 4001, reclaimed: 4002, protocol: 4003, full: 4004, tooBig: 1009 };
+
+// A pump sends a text ping every 2 s from its own worker loop, so a guest socket with no inbound frame for this
+// long belongs to a page that crashed, was closed without a close frame, or a network route died. The host retires
+// its view earlier (~15 s) and asks for the seat back; this sweep is the relay-side backstop and also wakes the DO
+// via an alarm while guests are connected.
+const SILENT_MS = 25000;
+const SWEEP_ALARM_MS = 5000;
+// Attachment writes are the durable liveness record across DO hibernation; throttle them per socket.
+const SEEN_ATTACH_MS = 2000;
 
 // Token buckets per socket. Binary frames over the limit are dropped without a word, as a lossy network would; the
 // game's own netcode retransmits what matters. The host carries traffic for up to three guests, hence more room.
@@ -26,18 +37,39 @@ const LIMITS = {
   host: { binaryRate: 1200, binaryBurst: 2400, textRate: 80, textBurst: 160 },
 };
 
+const positiveMs = (value, fallback) => {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+};
+
 /**
  * One room: a host and up to MAX_GUESTS guests. Guests only ever talk to the host. Game data passes through
  * untouched; the room only regroups host batches per guest and stamps guest traffic with its seat.
  *
  * Sockets use the hibernation API, so who-is-who lives in socket tags ("host", "guest", "guest:<id>", "seat:<n>")
- * and attachments rather than in memory. Reconnecting with the same role (host) or guest id replaces the old socket.
+ * and attachments rather than only in memory. Reconnecting with the same role (host) or guest id replaces the old
+ * socket and reclaims the same seat; seat identity memory is bounded and TTL'd (see seats.js).
  */
 export class RoomRelay extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
+    this.env = env;
     this.buckets = new Map(); // rate limits; starting over after hibernation is fine
     this.tally = new UsageTally(ctx, env);
+    // Last inbound frame per socket in the live instance (the attachment keeps a throttled copy across hibernation).
+    this.seen = new Map();
+    // Sockets we have told to close but whose closing handshake is not over yet: they no longer hold a seat and must
+    // not count as occupancy or receive routed traffic.
+    this.closing = new WeakSet();
+    // Sockets for which a peer-present:false was already emitted by an explicit reclaim, so their close handler
+    // does not announce the leave a second time.
+    this.announced = new WeakSet();
+    // Seat allocation is a read-modify-write of persisted memory plus socket acceptance; serialize the whole
+    // critical section so two joins racing for the last free seat (or the same id twice) cannot double-assign.
+    this.seatLock = Promise.resolve();
+    this.silentMs = positiveMs(env?.ROOM_SILENT_MS, SILENT_MS);
+    this.sweepMs = positiveMs(env?.ROOM_SWEEP_MS, SWEEP_ALARM_MS);
+    this.sweptAt = 0;
   }
 
   async fetch(request) {
@@ -49,59 +81,99 @@ export class RoomRelay extends DurableObject {
     if (role === "guest" && !GUEST_ID_PATTERN.test(guestId ?? "")) return json({ error: "invalid_guest_id" }, 400);
 
     const [client, server] = Object.values(new WebSocketPair());
-    const seat = role === "guest" ? await this.claimSeat(guestId) : 0;
-    if (role === "guest" && !seat) {
-      server.accept();
-      this.send(server, { t: "error", code: "room_full" });
-      this.close(server, CLOSE.full, "Room full");
+    if (role === "host") {
+      await this.acceptHost(server, room);
       return new Response(null, { status: 101, webSocket: client });
     }
 
-    const identity = role === "host" ? "host" : `guest:${guestId}`;
-    for (const old of this.ctx.getWebSockets(identity)) {
-      this.send(old, { t: "error", code: "replaced" });
-      this.close(old, CLOSE.replaced, "Replaced by a new connection");
-    }
+    const placed = await this.acceptGuest(server, guestId, room);
+    if (!placed.ok) return new Response(null, { status: 101, webSocket: client });
 
-    this.ctx.acceptWebSocket(server, role === "host" ? ["host"] : ["guest", identity, `seat:${seat}`]);
-    server.serializeAttachment({ room, role, seat, id: guestId ?? null, joinedAt: Date.now() });
     this.tally.add(0, 1);
-
-    if (role === "host") {
-      this.send(server, { t: "welcome", v: PROTOCOL_VERSION, role, guests: this.guestSeats() });
-      for (const guest of this.guests()) this.send(guest, { t: "peer", present: true });
-    } else {
-      const host = this.host();
-      this.send(server, { t: "welcome", v: PROTOCOL_VERSION, role, seat, peer: host !== null });
-      if (host) this.send(host, { t: "peer", seat, present: true });
-    }
+    const host = this.host();
+    this.send(server, { t: "welcome", v: PROTOCOL_VERSION, role, seat: placed.seat, peer: host !== null });
+    if (host) this.send(host, { t: "peer", seat: placed.seat, present: true });
+    this.armSweep();
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  /**
-   * Seat for a guest id: the one it had before, if nobody else holds it now (a reload then keeps the same engine
-   * port and the host's server sees a reconnect); otherwise the lowest free seat, preferring seats no recent guest
-   * still counts on. 0 when all seats are taken.
-   */
-  async claimSeat(guestId) {
-    const taken = new Set();
-    for (const socket of this.open("guest")) {
+  /** Serialized guest join: allocate, persist the table, replace same-id sockets and accept. */
+  acceptGuest(server, guestId, room) {
+    const run = this.seatLock.then(() => this.placeGuest(server, guestId, room));
+    // Keep the chain alive even if one placement fails; the caller reads the result.
+    this.seatLock = run.then(
+      () => {},
+      () => {},
+    );
+    return run;
+  }
+
+  async placeGuest(server, guestId, room) {
+    const now = Date.now();
+    const live = this.open("guest").map((socket) => {
       const info = socket.deserializeAttachment();
-      if (info?.id !== guestId) taken.add(info?.seat);
-    }
+      return { seat: info?.seat, id: info?.id ?? null };
+    });
     const remembered = (await this.ctx.storage.get("seats")) ?? {};
-    let seat = remembered[guestId];
-    if (!seat || taken.has(seat)) {
-      const reserved = new Set(Object.values(remembered));
-      const free = [];
-      for (let s = 1; s <= MAX_GUESTS; s += 1) if (!taken.has(s)) free.push(s);
-      seat = free.find((s) => !reserved.has(s)) ?? free[0] ?? 0;
+    const { seat, memory } = allocateSeat({ guestId, live, memory: remembered, now, maxSeats: MAX_GUESTS });
+    if (!seat) {
+      server.accept();
+      this.send(server, { t: "error", code: "room_full" });
+      this.close(server, CLOSE.full, "Room full");
+      return { ok: false };
     }
-    if (!seat) return 0;
-    for (const [id, s] of Object.entries(remembered)) if (s === seat && id !== guestId) delete remembered[id];
-    remembered[guestId] = seat;
-    await this.ctx.storage.put("seats", remembered);
-    return seat;
+    await this.ctx.storage.put("seats", memory);
+
+    // Same guest id (reload, Rejoin, or a rapid duplicate click) takes its seat back and replaces the older socket.
+    for (const old of this.ctx.getWebSockets(`guest:${guestId}`)) {
+      if (old === server) continue;
+      this.send(old, { t: "error", code: "replaced" });
+      this.close(old, CLOSE.replaced, "Replaced by a new connection");
+      this.closing.add(old);
+      this.seen.delete(old);
+    }
+
+    this.ctx.acceptWebSocket(server, ["guest", `guest:${guestId}`, `seat:${seat}`]);
+    server.serializeAttachment({ room, role: "guest", seat, id: guestId, joinedAt: now, lastSeenAt: now });
+    this.seen.set(server, now);
+    return { ok: true, seat };
+  }
+
+  async acceptHost(server, room) {
+    const now = Date.now();
+    for (const old of this.ctx.getWebSockets("host")) {
+      this.send(old, { t: "error", code: "replaced" });
+      this.close(old, CLOSE.replaced, "Replaced by a new connection");
+      this.closing.add(old);
+      this.seen.delete(old);
+    }
+    this.ctx.acceptWebSocket(server, ["host"]);
+    server.serializeAttachment({ room, role: "host", seat: 0, id: null, joinedAt: now, lastSeenAt: now });
+    this.seen.set(server, now);
+    this.tally.add(0, 1);
+    this.send(server, { t: "welcome", v: PROTOCOL_VERSION, role: "host", guests: this.guestSeats() });
+    for (const guest of this.guests()) this.send(guest, { t: "peer", present: true });
+    this.armSweep();
+  }
+
+  /** Periodic liveness sweep even when no guest sends anything (the alarm wakes a hibernated room). */
+  armSweep() {
+    try {
+      this.ctx.storage.setAlarm(Date.now() + this.sweepMs);
+    } catch {
+      // alarms are unavailable in some local harnesses; message-driven sweeping still runs
+    }
+  }
+
+  async alarm() {
+    this.sweepSilent();
+    if (this.guests().length > 0) {
+      try {
+        await this.ctx.storage.setAlarm(Date.now() + this.sweepMs);
+      } catch {
+        // ignore
+      }
+    }
   }
 
   webSocketMessage(socket, payload) {
@@ -111,9 +183,24 @@ export class RoomRelay extends DurableObject {
       this.close(socket, CLOSE.protocol, "Unknown connection");
       return;
     }
+    this.touch(socket, info);
+    this.maybeSweep();
     const limits = LIMITS[info.role];
     if (typeof payload === "string") this.onText(socket, info, payload, limits);
     else this.onBinary(socket, info, payload, limits);
+  }
+
+  /** Records liveness in memory and, throttled, in the socket attachment (survives DO hibernation). */
+  touch(socket, info) {
+    const now = Date.now();
+    this.seen.set(socket, now);
+    if (info.role === "guest" && now - (info.lastSeenAt ?? 0) >= SEEN_ATTACH_MS) {
+      try {
+        socket.serializeAttachment({ ...info, lastSeenAt: now });
+      } catch {
+        // socket closing; its close handler cleans up
+      }
+    }
   }
 
   onText(socket, info, payload, limits) {
@@ -126,6 +213,12 @@ export class RoomRelay extends DurableObject {
       return;
     }
     const message = parseControl(payload);
+    // The host reclaims a seat whose player it has given up on; nobody else may send this and it is never relayed.
+    if (message?.t === "evict") {
+      if (info.role === "host") this.reclaimSeat(message.seat);
+      else this.send(socket, { t: "error", code: "bad_message" });
+      return;
+    }
     if (!isPeerMessage(message)) {
       this.send(socket, { t: "error", code: "bad_message" });
       return;
@@ -180,6 +273,7 @@ export class RoomRelay extends DurableObject {
 
   leave(socket) {
     this.buckets.delete(socket);
+    this.seen.delete(socket);
     this.tally.flush();
     const info = socket.deserializeAttachment();
     if (!info || !ROLES.includes(info.role)) return;
@@ -190,13 +284,55 @@ export class RoomRelay extends DurableObject {
       return;
     }
     if (this.open(`guest:${info.id}`, socket).length) return;
+    // reclaimSocket() already announced the loss; the close event must not duplicate it.
+    if (this.announced.has(socket)) return;
     const host = this.host();
     if (host) this.send(host, { t: "peer", seat: info.seat, present: false });
   }
 
+  /** Host request or liveness sweep: close whatever still holds this seat and tell the host it is free. */
+  reclaimSeat(seat) {
+    if (!Number.isInteger(seat) || seat < 1 || seat > MAX_GUESTS) return;
+    for (const socket of this.open(`seat:${seat}`)) this.reclaimSocket(socket);
+  }
+
+  reclaimSocket(socket) {
+    const info = socket.deserializeAttachment();
+    this.send(socket, { t: "error", code: "evicted" });
+    this.close(socket, CLOSE.reclaimed, "Seat reclaimed");
+    this.closing.add(socket);
+    this.announced.add(socket);
+    this.seen.delete(socket);
+    // Do NOT delete the guest-id -> seat memory: the same player's Rejoin must come back to this exact seat/colour.
+    if (info?.role === "guest") {
+      const host = this.host();
+      if (host) this.send(host, { t: "peer", seat: info.seat, present: false });
+    }
+  }
+
+  sweepSilent() {
+    const now = Date.now();
+    for (const socket of this.guests()) {
+      const info = socket.deserializeAttachment();
+      const last = this.seen.get(socket) ?? info?.lastSeenAt ?? info?.joinedAt ?? now;
+      if (now - last > this.silentMs) {
+        console.log(`[room] reclaiming silent guest seat=${info?.seat} id=${info?.id} age=${now - last}ms`);
+        this.reclaimSocket(socket);
+      }
+    }
+  }
+
+  /** Cheap enough to run on every frame/message, but no need to sweep more than once every couple of seconds. */
+  maybeSweep() {
+    const now = Date.now();
+    if (now - (this.sweptAt ?? 0) < 2000) return;
+    this.sweptAt = now;
+    this.sweepSilent();
+  }
+
   /** Open sockets with a tag, minus `except` (getWebSockets also lists sockets that are closing). */
   open(tag, except) {
-    return this.ctx.getWebSockets(tag).filter((s) => s !== except && s.readyState === 1);
+    return this.ctx.getWebSockets(tag).filter((s) => s !== except && s.readyState === 1 && !this.closing.has(s));
   }
 
   host() {
