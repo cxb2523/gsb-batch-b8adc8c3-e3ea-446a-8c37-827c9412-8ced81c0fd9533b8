@@ -1,5 +1,5 @@
 // Bun side of the map kit: a GameSource that reads the player's install directly, and the `mod map ...` commands.
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { GAME_DIR, ROOT, WWW, readGameKey } from '../gamedir.ts';
 import { ModEngine } from './engine.ts';
@@ -8,19 +8,61 @@ import { scanStory, storyReport, type ScanSource, type StoryIndex } from './stor
 
 const dec = new TextDecoder();
 
+// ------------------------------------------------------------------ shared, bounded game cache
+// Decrypting and parsing an encrypted game file is the expensive part of a build. The same source maps and
+// tilesets are read over and over (a batch of N maps typically shares a handful of bases), and a developer runs
+// `map build` repeatedly. Cache the parsed results *across* builds in one process, with a hard cap so memory stays
+// flat no matter how many builds run; nothing per-build is retained after buildMaps returns.
+const GAME_CACHE_DEFAULT_MAX = 2000;
+let gameCacheMax = GAME_CACHE_DEFAULT_MAX;
+const gameCache = new Map<string, any>(); // LRU: re-insertion on read moves a key to the end; eviction drops the oldest
+const dirListings = new Map<string, string[]>();
+const pngCache = new Map<string, { sig: string; dims: [number, number] | null }>();
+let sharedEngine: ModEngine | null = null;
+
+function engine(): ModEngine { return sharedEngine ??= new ModEngine(readGameKey, () => {}); }
+
+function cacheGet(key: string) {
+    const v = gameCache.get(key);
+    if (v !== undefined) { gameCache.delete(key); gameCache.set(key, v); } // mark most-recently-used
+    return v;
+}
+function cacheSet(key: string, value: any) {
+    if (gameCache.has(key)) gameCache.delete(key);
+    gameCache.set(key, value);
+    while (gameCache.size > gameCacheMax) {
+        const oldest = gameCache.keys().next().value;
+        if (oldest === undefined) break;
+        gameCache.delete(oldest);
+    }
+}
+
+/** Test/diagnostic hook: how many distinct game files are currently held. */
+export const gameCacheStats = () => ({ files: gameCache.size, pngs: pngCache.size, cap: gameCacheMax });
+/** Drops every cached game file and restores the default cap (mainly helps tests assert a cold start). */
+export function clearGameCache() { gameCache.clear(); dirListings.clear(); pngCache.clear(); gameCacheMax = GAME_CACHE_DEFAULT_MAX; }
+/** Test hook: shrink the LRU cap to prove eviction keeps memory bounded. Restored by the test's clearGameCache(). */
+export function setGameCacheMax(n: number) { gameCacheMax = n; while (gameCache.size > gameCacheMax) gameCache.delete(gameCache.keys().next().value!); }
+
+function listDir(dir: string): string[] {
+    let names = dirListings.get(dir);
+    if (!names) { names = readdirSync(join(WWW, dir)); dirListings.set(dir, names); }
+    return names;
+}
+
 export function gameSource(modDir?: string): GameSource {
-    const engine = new ModEngine(readGameKey, () => {});
-    const cache = new Map<string, any>();
     const read = (rel: string): any => {
-        if (cache.has(rel)) return cache.get(rel);
+        const key = rel.toLowerCase();
+        const hit = cacheGet(key);
+        if (hit !== undefined) return hit;
         const p = join(WWW, rel);
         if (!existsSync(p)) throw new Error(`${rel} not found in the game (${GAME_DIR})`);
-        const v = JSON.parse(dec.decode(engine.decrypt(new Uint8Array(readFileSync(p)))));
-        cache.set(rel, v);
+        const v = JSON.parse(dec.decode(engine().decrypt(new Uint8Array(readFileSync(p)))));
+        cacheSet(key, v);
         return v;
     };
     const lower = (dir: string, name: string) => { // game files are matched case-insensitively
-        const hit = readdirSync(join(WWW, dir)).find(f => f.toLowerCase() === name.toLowerCase());
+        const hit = listDir(dir).find(f => f.toLowerCase() === name.toLowerCase());
         return hit ? `${dir}/${hit}` : `${dir}/${name}`;
     };
     return {
@@ -33,24 +75,34 @@ export function gameSource(modDir?: string): GameSource {
         pngSize: rel => {
             const f = modDir && join(modDir, 'files', rel);
             if (!f || !existsSync(f)) return null;
+            // PNG dimensions never change without the file's size/mtime changing; key on both so stale entries can't survive an edit.
+            const st = statSync(f);
+            const sig = `${st.size}:${st.mtimeMs}`;
+            const hit = pngCache.get(f);
+            if (hit?.sig === sig) return hit.dims;
             const b = readFileSync(f);
-            if (b.length < 24 || b.readUInt32BE(0) !== 0x89504e47) return null;
-            return [b.readUInt32BE(16), b.readUInt32BE(20)];
+            const dims: [number, number] | null = b.length < 24 || b.readUInt32BE(0) !== 0x89504e47 ? null : [b.readUInt32BE(16), b.readUInt32BE(20)];
+            pngCache.set(f, { sig, dims });
+            return dims;
         },
         assetExists: rel => {
             const base = rel.replace(/\.png$/i, '');
             if (modDir && [`files/${rel}`, `files/${base}.png`].some(f => existsSync(join(modDir, f)))) return true;
-            return [`${base}.rpgmvp`, `${base}.png`].some(f => { try { return existsSync(join(WWW, dirname(f), readdirSync(join(WWW, dirname(f))).find(n => n.toLowerCase() === f.split('/').pop()!.toLowerCase()) ?? '\0')); } catch { return false; } });
+            return [`${base}.rpgmvp`, `${base}.png`].some(f => { try { return existsSync(join(WWW, dirname(f), listDir(dirname(f)).find(n => n.toLowerCase() === f.split('/').pop()!.toLowerCase()) ?? '\0')); } catch { return false; } });
         },
     };
 }
 
 const modDirOf = (p: string) => [resolve(p), join(ROOT, 'mods', p), join(ROOT, 'examples', p)].find(d => existsSync(join(d, 'mod.json'))) ?? join(ROOT, 'mods', p);
 
+/** Each spec remembers its file name so batch diagnostics point at the exact file and map. */
 export function loadSpecs(modDir: string): { file: string; spec: MapSpec }[] {
     const dir = join(modDir, 'maps');
     if (!existsSync(dir)) return [];
-    return readdirSync(dir).filter(f => /\.spec\.json$/.test(f)).sort().map(f => ({ file: f, spec: JSON.parse(readFileSync(join(dir, f), 'utf8')) as MapSpec }));
+    return readdirSync(dir).filter(f => /\.spec\.json$/.test(f)).sort().map(f => {
+        const spec = JSON.parse(readFileSync(join(dir, f), 'utf8')) as MapSpec;
+        return { file: f, spec: { ...spec, source: `maps/${f}` } };
+    });
 }
 
 /** Compile every maps/*.spec.json in a mod. Returns false if anything was wrong (nothing is written then). */
@@ -121,8 +173,7 @@ export function mapCommand(args: string[]) {
 
 /** Reads straight from the install, one map at a time (nothing is cached: the scan touches ~470 maps). */
 export function storySource(): ScanSource {
-    const engine = new ModEngine(readGameKey, () => {});
-    const read = (rel: string): any => JSON.parse(dec.decode(engine.decrypt(new Uint8Array(readFileSync(join(WWW, rel))))));
+    const read = (rel: string): any => JSON.parse(dec.decode(engine().decrypt(new Uint8Array(readFileSync(join(WWW, rel))))));
     const files = new Map(readdirSync(join(WWW, 'data')).map(f => [f.toLowerCase(), f]));
     return {
         mapInfos: () => read('data/MapInfos.KEL'),

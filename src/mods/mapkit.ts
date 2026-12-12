@@ -1,10 +1,14 @@
-// Map & event authoring kit: compiles a small declarative spec (maps/<id>.spec.json in a mod) into the files the
+// Map & event authoring kit: compiles small declarative specs (maps/<id>.spec.json in a mod) into the files the
 // game actually reads, so nobody needs RPG Maker or Tiled:
 //   files/maps/map<ID>.json        Tiled tile layers (what you see + the COLLISION layer)
 //   files/data/Map<ID>.json        RPG Maker map properties + events
 //   files/languages/en/<mod>_map<ID>.yml   dialogue for every {say} command
 //   patches/data/MapInfos.json.patch.json  registers the new map ids
 // Pure functions over a GameSource, so they are unit-testable and run in Bun or the browser.
+//
+// A build is one whole batch: every spec in the mod is resolved together, so any map can stamp from, base on,
+// paint with tilesets declared by, or transfer to any other map in the same batch regardless of file order.
+// Nothing is returned as written output when any map has an error, and every diagnostic names its spec file.
 
 export interface GameSource {
     tiledMap(id: number): any;                     // maps/map<id>.json
@@ -53,13 +57,15 @@ export interface MapSpec {
     base?: number;                 // start from this existing map (same id = edit that map in place, keeping its events)
     removeEvents?: number[];       // with base: event ids to delete
     tilesets?: { name: string }[]; // PNGs at files/img/tilesets/<name>.png become usable tilesets
-    paint?: PaintSpec[];           // place tiles from a tileset (the game's or yours) on a named layer
-    tilesFrom?: number;            // map whose tilesets/layers to use (default 13)
-    stamps?: Stamp[];
+    paint?: PaintSpec[];           // place tiles from a tileset (the game's, another batch map's, or yours) on a named layer
+    tilesFrom?: number;            // map whose tilesets/layers to use (default 13); may be another map in this batch
+    stamps?: Stamp[];              // rectangles copied from a map; "from" may be another map in this batch
     blocked?: string[];            // rows: '#' blocked, '.' open, anything else untouched
     bgm?: string | { name: string; volume?: number; pitch?: number };
     note?: string;
     events?: EventSpec[];
+    /** Source label (usually maps/<file>.spec.json), set by the loader so diagnostics name the exact file. */
+    source?: string;
 }
 
 export interface Built { files: Record<string, string>; infos: { id: number; name: string }[]; errors: string[]; warnings: string[] }
@@ -93,19 +99,27 @@ export function newTiledMap(base: any, w: number, h: number): any {
     return m;
 }
 
-function ensureTileset(dst: any, source: string, src: GameSource): number {
+/** Reads a tiled map (game or batch-built), memoized so a source used by many maps is parsed once. */
+export interface MapResolver {
+    tiledMap(id: number): any;
+    mapData(id: number): any;
+    tileset(source: string): any | null;
+    commonEventCount(): number;
+}
+
+function ensureTileset(dst: any, source: string, resolver: MapResolver): number {
     const have = (dst.tilesets as any[]).find(t => t.source === source);
     if (have) return have.firstgid;
-    const def = src.tileset(source);
-    const next = Math.max(1, ...(dst.tilesets as any[]).map(t => t.firstgid + (src.tileset(t.source)?.tilecount ?? 1024)));
+    const def = resolver.tileset(source);
+    const next = Math.max(1, ...(dst.tilesets as any[]).map(t => t.firstgid + (resolver.tileset(t.source)?.tilecount ?? 1024)));
     dst.tilesets.push({ firstgid: next, source });
-    if (!def) throw new Error(`tileset ${source} not found in the game`);
+    if (!def) throw new Error(`tileset ${source} not found in the game or this mod`);
     return next;
 }
 
-function stamp(dst: any, s: Stamp, src: GameSource, fail: (m: string) => void) {
+function stamp(dst: any, s: Stamp, resolver: MapResolver, fail: (m: string) => void) {
     let from: any;
-    try { from = src.tiledMap(s.from); } catch (e) { fail(`stamp: cannot read map ${s.from}: ${(e as Error).message}`); return; }
+    try { from = resolver.tiledMap(s.from); } catch (e) { fail(`stamp: cannot read map ${s.from}: ${(e as Error).message}`); return; }
     const [rx, ry, rw, rh] = s.rect, [ax, ay] = s.at;
     if (rx < 0 || ry < 0 || rx + rw > from.width || ry + rh > from.height) { fail(`stamp: rect ${s.rect} is outside map ${s.from} (${from.width}x${from.height})`); return; }
     if (ax < 0 || ay < 0 || ax + rw > dst.width || ay + rh > dst.height) { fail(`stamp: ${rw}x${rh} at ${s.at} does not fit the ${dst.width}x${dst.height} map`); return; }
@@ -121,7 +135,7 @@ function stamp(dst: any, s: Stamp, src: GameSource, fail: (m: string) => void) {
             if (!gid) continue;
             const ref = localRef(from, gid);
             if (!ref) continue;
-            dl.data[di] = ensureTileset(dst, ref.source, src) + ref.local;
+            dl.data[di] = ensureTileset(dst, ref.source, resolver) + ref.local;
         }
     }
 }
@@ -140,7 +154,7 @@ function applyBlocked(dst: any, rows: string[], fail: (m: string) => void) {
 // ------------------------------------------------------------------ events
 class Ctx {
     messages: string[] = [];
-    constructor(public file: string, public warn: (m: string) => void, public err: (m: string) => void, public src: GameSource, public mapIds: Set<number>) {}
+    constructor(public file: string, public warn: (m: string) => void, public err: (m: string) => void, public src: MapResolver, public mapIds: Set<number>) {}
     say(text: string) { this.messages.push(text); return `${this.file}.message_${this.messages.length - 1}`; }
 }
 type Command = { code: number; indent: number; parameters: unknown[] };
@@ -206,10 +220,10 @@ function pageCond(c: Cond | undefined, ctx: Ctx, sys: ReturnType<GameSource['sys
     return o;
 }
 
-function pageOf(p: PageSpec, ev: EventSpec, ctx: Ctx, sys: ReturnType<GameSource['systemCounts']>) {
+function pageOf(p: PageSpec, ev: EventSpec, ctx: Ctx, sys: ReturnType<GameSource['systemCounts']>, src: GameSource) {
     const sprite = p.sprite ?? ev.sprite;
     const sp = typeof sprite === 'string' ? { name: sprite } : sprite;
-    if (sp?.name && !ctx.src.assetExists(`img/characters/${sp.name}.png`)) ctx.warn(`sprite "${sp.name}" not found in the game or this mod (img/characters/${sp.name}.png)`);
+    if (sp?.name && !src.assetExists(`img/characters/${sp.name}.png`)) ctx.warn(`sprite "${sp.name}" not found in the game or this mod (img/characters/${sp.name}.png)`);
     const list: Command[] = [];
     compile(p.do, 0, ctx, list);
     list.push({ code: 0, indent: 0, parameters: [] });
@@ -243,14 +257,14 @@ export function tilesetJson(name: string, imageW: number, imageH: number) {
     return { columns, image: `../img/tilesets/${name}.png`, imageheight: imageH, imagewidth: imageW, margin: 0, name, spacing: 0, tilecount: columns * rows, tileheight: 32, tiles: {}, tilewidth: 32, type: 'tileset' };
 }
 
-function paint(dst: any, p: PaintSpec, src: GameSource, fail: (m: string) => void) {
+function paint(dst: any, p: PaintSpec, resolver: MapResolver, fail: (m: string) => void) {
     const layer = (dst.layers as any[]).find(l => l.type === 'tilelayer' && l.name === p.layer);
     if (!layer) { fail(`paint: no layer "${p.layer}" (layers: ${(dst.layers as any[]).filter(l => l.type === 'tilelayer').map(l => l.name).join(', ')})`); return; }
     if (isCollisionLayer(layer)) { fail('paint: use "blocked" for collision, not paint'); return; }
     const source = p.tileset.endsWith('.json') ? p.tileset : `${p.tileset}.json`;
-    const def = src.tileset(source);
-    if (!def) { fail(`paint: tileset "${p.tileset}" is not a game tileset or one of this map's "tilesets"`); return; }
-    const first = ensureTileset(dst, source, src);
+    const def = resolver.tileset(source);
+    if (!def) { fail(`paint: tileset "${p.tileset}" is not a game tileset or one of this mod's "tilesets"`); return; }
+    const first = ensureTileset(dst, source, resolver);
     const put = (x: number, y: number, local: number | null | undefined) => {
         if (local === null || local === undefined || local < 0) return;
         if (local >= def.tilecount) { fail(`paint: tile ${local} is outside ${p.tileset} (it has ${def.tilecount})`); return; }
@@ -264,63 +278,150 @@ function paint(dst: any, p: PaintSpec, src: GameSource, fail: (m: string) => voi
     } else fail('paint: give either "tile" (+ rect/at) or "tiles" (a grid of local tile ids, null = leave empty)');
 }
 
-export function buildMaps(modId: string, specs: MapSpec[], src0: GameSource): Built {
-    const errors: string[] = [], warnings: string[] = [];
-    const files: Record<string, string> = {};
-    const infos: { id: number; name: string }[] = [];
-    const game = src0.mapInfos();
-    const mapIds = new Set<number>(game.filter(Boolean).map((i: any) => i.id));
-    for (const s of specs) mapIds.add(s.id);
-    const sys = src0.systemCounts();
-    const seen = new Set<number>();
+interface BuiltMap { tiled: any; data: any; messages: string[]; file: string; editing: boolean; name?: string }
 
-    // Tilesets the mod defines itself are visible to stamp/paint like the game's own.
-    const custom = new Map<string, any>();
-    const src: GameSource = { ...src0, tileset: s => custom.get(s) ?? src0.tileset(s) };
+/**
+ * Holds the whole batch while it is being built. Per-spec results are memoized (each spec, and each game map it
+ * pulls in, is resolved at most once no matter how many other specs reference it) and resolution is demand-driven,
+ * so the result is independent of the order specs appear in.
+ */
+class Batch implements MapResolver {
+    /** every id a transfer may legally point at: game maps plus every map this batch defines (even invalid ones) */
+    readonly mapIds: Set<number>;
+    private readonly byId = new Map<number, MapSpec>();
+    /** tilesets declared anywhere in the mod: visible to stamp/paint in every map of the batch */
+    private readonly custom = new Map<string, any>();
+    private readonly memo = new Map<number, BuiltMap | null>();
+    private readonly inProgress = new Set<number>();
+    // Game reads are memoized per batch too: a source map used by stamps/tilesFrom in many specs is decrypted
+    // and parsed once, not once per referencing spec.
+    private readonly gameTiled = new Map<number, any>();
+    private readonly gameData = new Map<number, any>();
+    private readonly gameTilesets = new Map<string, any | null>();
+    readonly sys: ReturnType<GameSource['systemCounts']>;
 
-    for (const spec of specs) {
-        const tag = `map ${spec.id}`;
-        const err = (m: string) => errors.push(`${tag}: ${m}`), warn = (m: string) => warnings.push(`${tag}: ${m}`);
-        const before = errors.length;
-        validateSpec(spec, err);
-        if (errors.length > before) continue;
-        if (seen.has(spec.id)) { err('duplicate id in this mod'); continue; }
-        seen.add(spec.id);
-        const existing = game[spec.id];
-        const editing = spec.base !== undefined && spec.base === spec.id;
-        if (existing && !editing) { err(`id ${spec.id} is already used by the game ("${existing.name}"); pick a free id (${Math.max(1000, game.length)}+ is safe), or set "base": ${spec.id} to edit that map`); continue; }
-        if (editing && !existing) { err(`"base": ${spec.id} but the game has no map ${spec.id}`); continue; }
-        if (editing) warn(`replaces the game's map ${spec.id} ("${existing.name}") as a whole file; another mod that also replaces it will conflict`);
-
-        // custom tilesets declared by this spec
-        let bad = false;
-        for (const t of spec.tilesets ?? []) {
-            const dims = src0.pngSize?.(`img/tilesets/${t.name}.png`);
-            if (!dims) { err(`tileset "${t.name}": put the image at files/img/tilesets/${t.name}.png in this mod`); bad = true; continue; }
-            if (dims[0] < 32 || dims[1] < 32) { err(`tileset "${t.name}": image is ${dims[0]}x${dims[1]}; tiles are 32x32`); bad = true; continue; }
-            const def = tilesetJson(t.name, dims[0], dims[1]);
-            custom.set(`${t.name}.json`, def);
-            files[`files/maps/${t.name}.json`] = JSON.stringify(def);
+    constructor(
+        private readonly modId: string,
+        private readonly specs: MapSpec[],
+        private readonly game: GameSource,
+        private readonly gameInfos: any[],
+        private readonly errors: string[],
+        private readonly warnings: string[],
+    ) {
+        this.sys = game.systemCounts();
+        this.mapIds = new Set<number>(gameInfos.filter(Boolean).map((i: any) => i.id));
+        for (const s of specs) {
+            this.mapIds.add(s.id);
+            if (!this.byId.has(s.id)) this.byId.set(s.id, s); // duplicates are reported by buildMaps and abort the build
         }
-        if (bad) continue;
+    }
+
+    private tag(spec: MapSpec) { return spec.source ? `${spec.source} (map ${spec.id})` : `map ${spec.id}`; }
+    private fail(spec: MapSpec, m: string) { this.errors.push(`${this.tag(spec)}: ${m}`); }
+    private warn(spec: MapSpec, m: string) { this.warnings.push(`${this.tag(spec)}: ${m}`); }
+
+    // ----------------------------------------------------- batch-wide pre-pass
+    /** Registers every custom tileset in the batch up front, so a map can paint with tilesets declared by any other map. */
+    registerTilesets(): Set<number> {
+        const ok = new Set<number>();
+        const validNames = new Set<string>();
+        for (const spec of this.specs) {
+            let good = true;
+            for (const t of spec.tilesets ?? []) {
+                const key = `${t.name}.json`;
+                if (validNames.has(key)) continue; // same name -> same PNG -> identical definition, dedupe silently
+                const dims = this.game.pngSize?.(`img/tilesets/${t.name}.png`);
+                if (!dims) { this.fail(spec, `tileset "${t.name}": put the image at files/img/tilesets/${t.name}.png in this mod`); good = false; continue; }
+                if (dims[0] < 32 || dims[1] < 32) { this.fail(spec, `tileset "${t.name}": image is ${dims[0]}x${dims[1]}; tiles are 32x32`); good = false; continue; }
+                this.custom.set(key, tilesetJson(t.name, dims[0], dims[1]));
+                validNames.add(key);
+            }
+            if (good) ok.add(spec.id);
+        }
+        return ok;
+    }
+
+    // ----------------------------------------------------- MapResolver
+    tiledMap(id: number): any {
+        const spec = this.byId.get(id);
+        if (spec && spec.base !== id) {
+            const built = this.require(id);
+            if (!built) throw new Error(`map ${id} failed to build`);
+            return built.tiled; // a batch map (or a batch spec cloning one)
+        }
+        if (!this.gameTiled.has(id)) this.gameTiled.set(id, this.game.tiledMap(id));
+        return this.gameTiled.get(id);                               // game map, or an in-place edit of itself
+    }
+
+    mapData(id: number): any {
+        const spec = this.byId.get(id);
+        if (spec && spec.base !== id) {
+            const built = this.require(id);
+            if (!built) throw new Error(`map ${id} failed to build`);
+            return built.data;
+        }
+        if (!this.gameData.has(id)) this.gameData.set(id, this.game.mapData(id));
+        return this.gameData.get(id);
+    }
+
+    tileset(source: string): any | null {
+        const custom = this.custom.get(source);
+        if (custom) return custom;
+        if (!this.gameTilesets.has(source)) this.gameTilesets.set(source, this.game.tileset(source));
+        return this.gameTilesets.get(source);
+    }
+
+    commonEventCount(): number { return this.game.commonEventCount(); }
+
+    // ----------------------------------------------------- per-spec builds (memoized, cycle-safe)
+    /** Builds one spec, pulling dependencies on demand. Returns null when the spec has any error. */
+    require(id: number): BuiltMap | null {
+        if (this.memo.has(id)) return this.memo.get(id)!;
+        const spec = this.byId.get(id)!;
+        if (this.inProgress.has(id)) throw new Error(`map ${id} references itself through stamps/base/tilesFrom`);
+        this.inProgress.add(id);
+        let built: BuiltMap | null;
+        try { built = this.buildOne(spec); }
+        finally { this.inProgress.delete(id); }
+        // A cycle means the dependency never produced a result; remember the failure so dependents get one
+        // "depends on a map that failed to build" error instead of repeating the cycle report.
+        this.memo.set(id, built);
+        return built;
+    }
+
+    private buildOne(spec: MapSpec): BuiltMap | null {
+        const err = (m: string) => this.fail(spec, m);
+        const warn = (m: string) => this.warn(spec, m);
+        const before = this.errors.length;
+
+        validateSpec(spec, err);
+        if (this.errors.length > before) return null;
+
+        const existing = this.gameInfos[spec.id];
+        const editing = spec.base !== undefined && spec.base === spec.id;
+        if (existing && !editing) { err(`id ${spec.id} is already used by the game ("${existing.name}"); pick a free id (${Math.max(1000, this.gameInfos.length)}+ is safe), or set "base": ${spec.id} to edit that map`); return null; }
+        if (editing && !existing) { err(`"base": ${spec.id} but the game has no map ${spec.id}`); return null; }
+        if (editing) warn(`replaces the game's map ${spec.id} ("${existing.name}") as a whole file; another mod that also replaces it will conflict`);
 
         const from = spec.base ?? spec.tilesFrom ?? 13;
         let base: any, baseData: any;
-        try { base = src.tiledMap(from); baseData = src.mapData(from); } catch (e) { err(`${spec.base !== undefined ? 'base' : 'tilesFrom'} ${from}: ${(e as Error).message}`); continue; }
+        try { base = this.tiledMap(from); baseData = this.mapData(from); }
+        catch (e) { err(`${spec.base !== undefined ? 'base' : 'tilesFrom'} ${from}: ${(e as Error).message}`); return null; }
+
         const tiled = spec.base !== undefined ? clone(base) : newTiledMap(base, spec.size![0], spec.size![1]);
         if (spec.base !== undefined && spec.size && (spec.size[0] !== tiled.width || spec.size[1] !== tiled.height)) warn(`size ${spec.size} ignored: a "base" map keeps its own size (${tiled.width}x${tiled.height})`);
         const w = tiled.width as number, h = tiled.height as number;
-        for (const s of spec.stamps ?? []) stamp(tiled, s, src, err);
-        for (const p of spec.paint ?? []) paint(tiled, p, src, err);
+        for (const s of spec.stamps ?? []) stamp(tiled, s, this, err);
+        for (const p of spec.paint ?? []) paint(tiled, p, this, err);
         if (spec.blocked) applyBlocked(tiled, spec.blocked, err);
 
-        const file = `${modId}_map${spec.id}`;
-        const ctx = new Ctx(file, warn, err, src, mapIds);
+        const file = `${this.modId}_map${spec.id}`;
+        const ctx = new Ctx(file, warn, err, this, this.mapIds);
         const events: any[] = spec.base !== undefined ? clone(baseData.events) : [null];
         for (const rid of spec.removeEvents ?? []) { if (events[rid]) events[rid] = null; else warn(`removeEvents: the map has no event ${rid}`); }
         (spec.events ?? []).forEach(ev => {
             if (ev.x < 0 || ev.y < 0 || ev.x >= w || ev.y >= h) err(`event "${ev.name}" at (${ev.x},${ev.y}) is outside the ${w}x${h} map`);
-            const pages = (ev.pages?.length ? ev.pages : [ev]).map(p => pageOf(p, ev, ctx, sys));
+            const pages = (ev.pages?.length ? ev.pages : [ev]).map(p => pageOf(p, ev, ctx, this.sys, this.game));
             const blockedHere = (tiled.layers as any[]).find(isCollisionLayer)?.data[ev.y * w + ev.x];
             const reach = pages.some(p => p.trigger === 1 || p.trigger === 2) && !pages.every(p => p.through);
             if (blockedHere && reach) warn(`event "${ev.name}" at (${ev.x},${ev.y}) is on a blocked tile, so the player can never step on it (use "map show" to find an open tile)`);
@@ -333,27 +434,86 @@ export function buildMaps(modId: string, specs: MapSpec[], src0: GameSource): Bu
         else { if (spec.name) data.displayName = spec.name; if (spec.note !== undefined) data.note = spec.note; }
         if (spec.bgm) { data.bgm = audio(spec.bgm); data.autoplayBgm = true; }
 
-        files[`files/maps/map${spec.id}.json`] = JSON.stringify(tiled);
-        files[`files/data/Map${String(spec.id).padStart(3, '0')}.json`] = JSON.stringify(data);
-        if (ctx.messages.length) files[`files/languages/en/${file}.yml`] = ctx.messages.map((t, i) => `message_${i}:\n  text: ${yamlStr(t)}\n`).join('\n');
-        if (!editing) infos.push({ id: spec.id, name: spec.name! });
+        if (this.errors.length > before) return null;
+        return { tiled, data, messages: ctx.messages, file, editing, name: spec.name };
     }
 
-    if (infos.length) {
-        // MapInfos is an array indexed by id: ids inside the array are tested for "empty", ids past the end are appended in order.
+    // ----------------------------------------------------- output assembly
+    /** Builds every spec and assembles the output. Called once; the memo makes the traversal order irrelevant. */
+    assemble(tilesetOk: Set<number>): Built {
+        const files: Record<string, string> = {};
+        const infos: { id: number; name: string }[] = [];
+
+        // Custom tileset files come from the batch-wide pre-pass, so every map sees the same definitions.
+        for (const [key, def] of [...this.custom.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+            files[`files/maps/${key}`] = JSON.stringify(def);
+        }
+
+        const results: BuiltMap[] = [];
+        for (const spec of this.specs) {
+            // A spec whose tileset declarations failed never produces map files; its errors were recorded already.
+            if (!tilesetOk.has(spec.id)) continue;
+            let built: BuiltMap | null;
+            try { built = this.require(spec.id); }
+            catch (e) { this.fail(spec, (e as Error).message); built = null; }
+            if (!built) continue;
+            results.push(built);
+        }
+        if (this.errors.length) return { files: {}, infos: [], errors: this.errors, warnings: this.warnings };
+
+        // Deterministic file set regardless of spec order: sort every emitted path.
+        const out: Record<string, string> = { ...files };
+        for (const b of results) {
+            const id = Number(b.file.match(/map(\d+)$/)![1]);
+            out[`files/maps/map${id}.json`] = JSON.stringify(b.tiled);
+            out[`files/data/Map${String(id).padStart(3, '0')}.json`] = JSON.stringify(b.data);
+            if (b.messages.length) out[`files/languages/en/${b.file}.yml`] = b.messages.map((t, i) => `message_${i}:\n  text: ${yamlStr(t)}\n`).join('\n');
+            if (!b.editing) infos.push({ id, name: b.name! });
+        }
+        const patch = this.mapInfosPatch(infos);
+        if (patch) out['patches/data/MapInfos.json.patch.json'] = patch;
+        return { files: out, infos: [...infos].sort((a, b) => a.id - b.id), errors: this.errors, warnings: this.warnings };
+    }
+
+    /**
+     * Registers new map ids without ever disturbing existing entries:
+     *  - an id inside the current array only fills an empty (null) slot, and tests the slot is empty first;
+     *  - an id past the end is appended at the live end of the array (never at a numeric index, which would splice
+     *    and shift entries added by earlier patches). Gaps are filled with explicit nulls first.
+     * Ids are processed in ascending order so repeated builds emit byte-identical patches.
+     */
+    private mapInfosPatch(infos: { id: number; name: string }[]): string | null {
+        if (!infos.length) return null;
         const ops: unknown[] = [];
-        let len = game.length;
+        let len = this.gameInfos.length;
         for (const i of [...infos].sort((a, b) => a.id - b.id)) {
             const value = { id: i.id, expanded: false, name: i.name, order: i.id, parentId: 0, scrollX: 0, scrollY: 0, type: 'Name', line: '-' };
-            if (i.id < len) ops.push({ op: 'test', path: `/${i.id}`, value: null }, { op: 'replace', path: `/${i.id}`, value });
-            else {
-                while (len < i.id) { ops.push({ op: 'add', path: `/${len}`, value: null }); len++; }
-                ops.push({ op: 'add', path: `/${i.id}`, value }); len++;
+            if (i.id < len) {
+                ops.push({ op: 'test', path: `/${i.id}`, value: null }, { op: 'replace', path: `/${i.id}`, value });
+            } else {
+                while (len < i.id) { ops.push({ op: 'add', path: '/-', value: null }); len++; }
+                ops.push({ op: 'add', path: '/-', value }); len++;
             }
         }
-        files['patches/data/MapInfos.json.patch.json'] = JSON.stringify(ops, null, 2);
+        return JSON.stringify(ops, null, 2);
     }
-    return { files, infos, errors, warnings };
+}
+
+export function buildMaps(modId: string, specs: MapSpec[], src: GameSource): Built {
+    const errors: string[] = [], warnings: string[] = [];
+    const game = src.mapInfos();
+
+    // Structural duplicates are rejected up front so the id -> spec lookup below is unambiguous.
+    const seenIds = new Set<number>();
+    for (const s of specs) {
+        if (seenIds.has(s.id)) errors.push(`${s.source ? `${s.source} (map ${s.id})` : `map ${s.id}`}: duplicate id in this mod`);
+        seenIds.add(s.id);
+    }
+
+    const batch = new Batch(modId, specs, src, game, errors, warnings);
+    const tilesetOk = batch.registerTilesets();
+    if (errors.length) return { files: {}, infos: [], errors, warnings };
+    return batch.assemble(tilesetOk);
 }
 
 // ------------------------------------------------------------------ preview

@@ -110,6 +110,14 @@ Debugging tips: F9 is the built-in debug panel (teleport, switches, variables, i
 A map is three things the game reads: Tiled-format tile layers (`maps/map<ID>.json`), RPG Maker map data with events
 (`data/Map<ID>.json`), and an entry in `data/MapInfos.json`. You describe the map in one small file and the compiler writes all of them.
 
+`map build` compiles **all** `maps/*.spec.json` as one batch, so the files are order-independent: any map may stamp from,
+base on, take `tilesFrom`, paint with the custom tilesets of, or place a `transfer` door to any other map in the same
+batch — it does not matter which spec file sorts first. Transfer warnings consider every game map plus every map in the
+batch, so the same specs always produce the same warnings. A batch is all-or-nothing: if any map has an error nothing is
+written, and every error names the spec file and map (e.g. `maps/1002.spec.json (map 1002): ...`). Repeated builds are
+byte-identical, and game files are decrypted/parsed once and cached across builds in a bounded cache, so rebuilds stay fast.
+
+
 ```
 bun run mod new my-story
 bun run mod map show --game 13                      # ASCII picture of a real map: # blocked, . drawn, letters = events with a legend
@@ -139,8 +147,9 @@ Use ids of 1000 or more (the game uses up to 999). The compiler refuses an id th
 }
 ```
 
-- **Art**: you do not pick tile ids. `stamps` copy a rectangle (every layer, collision included) from any existing map, remapping tileset ids for you.
-  Find rectangles with `map show --game <id>` (it has a coordinate ruler). `tilesFrom` chooses the base map whose tilesets and layer structure are used.
+- **Art**: you do not pick tile ids. `stamps` copy a rectangle (every layer, collision included) from any existing map — a game map or another map in
+  the same batch — remapping tileset ids for you.
+  Find rectangles with `map show --game <id>` (it has a coordinate ruler). `tilesFrom` chooses the base map whose tilesets and layer structure are used; it may also be a batch map.
 - **Collision**: `blocked` rows set `#` blocked / `.` open on top of what was stamped; other characters leave a tile alone.
 - **Your own tiles**: put a PNG of 32x32 tiles at `files/img/tilesets/MYTILES.png`, list it as `"tilesets": [{ "name": "MYTILES" }]`, and place tiles with
   `"paint": [{ "layer": "ABOVE ALL - IV", "tileset": "MYTILES", "tiles": [[0, 1], [2, 3]], "at": [14, 2] }]`
