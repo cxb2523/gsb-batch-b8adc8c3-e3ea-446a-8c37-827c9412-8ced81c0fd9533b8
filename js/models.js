@@ -331,6 +331,15 @@ const Models = (() => {
     return out;
   }
   const tpCache = {};
+  // 炸弹指示灯共享资源：每次安放/掉落的 C4 都复用同一份几何与材质，回合切换只摘节点，不产生 GPU 垃圾
+  let bombLightGeo = null, bombLightMat = null;
+  function bombLightParts() {
+    if (!bombLightGeo) {
+      bombLightGeo = new THREE.SphereGeometry(0.012, 8, 6);
+      bombLightMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.6, 0.02, 0.02) });
+    }
+    return { geo: bombLightGeo, mat: bombLightMat };
+  }
   function thirdPerson(id) {
     if (!tpCache[id]) {
       const w = weapon(id);
@@ -703,5 +712,5 @@ const Models = (() => {
     }
   }
 
-  return { mats, weapon, thirdPerson, charMats, Humanoid, rbox, cylZ, cylY, mergeGeos, SHADOW_ONLY };
+  return { mats, weapon, thirdPerson, bombLightParts, charMats, Humanoid, rbox, cylZ, cylY, mergeGeos, SHADOW_ONLY };
 })();

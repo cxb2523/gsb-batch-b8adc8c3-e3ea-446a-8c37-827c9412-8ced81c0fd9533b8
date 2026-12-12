@@ -125,5 +125,7 @@ class Ragdoll {
   dispose() {
     if (this.container.parent) this.container.parent.remove(this.container);
     if (this.root && this.root.parent) this.root.parent.remove(this.root);
+    // 回清所属模型的布娃娃引用：数量上限回收旧尸体时，不能留下指向已销毁布娃娃的悬空指针
+    if (this.h) this.h.ragdoll = null;
   }
 }

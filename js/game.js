@@ -329,6 +329,9 @@ class Game {
     // 加入者不结算伤害：只把自己的坠落伤害报给房主
     if (this.client) { if (v === this.player && group === 'fall' && v.alive) this.net.send({ t: 'fall', d: dmg }); return; }
     if (!v.alive || this.over) return;
+    // 爆破模式非 live 阶段（冻结期 / 回合结束后的 post / 整局 over）一律不收伤害，
+    // 避免回合已经分出胜负后的手雷/流弹再产生击杀、污染下回合的 K/D 与经济
+    if (this.mode.id === 'comp' && this.mode.phase !== 'live') return;
     const ff = this.opts.ff;
     if (att && att !== v && att.team === v.team && !ff) return;
     if (v.spawnProtect > 0 && group !== 'fall') return;
@@ -745,19 +748,30 @@ class Game {
 
   // ---------------- 回合清场 / C4（房主与加入者共用） ----------------
   clearRoundFx() {
-    Effects.clearRound();
+    // 1) 先撤掉所有延迟回调：旧回合 later() 里的刀击判定、血泊、炸弹落点同步等，
+    //    绝不能在新回合里触发（否则会向新场景写旧状态）
+    this.timers.length = 0;
+    // 2) 场景物件：掉落武器/掉落 C4、未爆投掷物、尸体布娃娃全部移除
     for (const d of this.drops) this.scene.remove(d.mesh); this.drops.length = 0;
     for (const gr of this.grenades) this.scene.remove(gr.mesh); this.grenades.length = 0;
     for (const r of this.ragdolls) r.dispose(); this.ragdolls.length = 0;
+    // 3) 炸弹（安放的模型 / 掉落态 / 计时对象）交给模式彻底清掉
     if (this.mode.clearBomb) this.mode.clearBomb(); else if (this.mode.clearMesh) this.mode.clearMesh();
-    this.timers.length = 0;
+    // 4) 临时特效：烟雾/粒子/曳光/弹壳/贴花/枪口焰/动态光
+    Effects.clearRound();
+    // 5) 屏幕与镜头上的残留：白闪、受击红屏、震屏、耳鸣闷响、上一回合的音效与 HUD 临时提示
+    this.flashAmt = 0; this.flashHold = 0; this.dmgFlash = 0; this.shake = 0; this.deathT = 0;
+    Sound.stopVoices();
+    HUD.clearRound();
+    // 6) 通知所有加入端同步收束（客户端收到后还会再清一次自己的事件队列与镜像状态）
     this.emit({ t: 'clr' });
   }
   bombModel(pos, yaw) {
     const m = Models.thirdPerson('c4');
     m.group.position.set(pos.x, pos.y + 0.03, pos.z); m.group.rotation.y = yaw;
     this.scene.add(m.group);
-    const light = new THREE.Mesh(new THREE.SphereGeometry(0.012, 8, 6), new THREE.MeshBasicMaterial({ color: new THREE.Color(0.6, 0.02, 0.02) }));
+    const lp = Models.bombLightParts();
+    const light = new THREE.Mesh(lp.geo, lp.mat);
     light.position.set(0.0, 0.1, -0.03); m.group.add(light);
     return { group: m.group, light };
   }
@@ -907,7 +921,8 @@ class Game {
     if (this.mode.dispose) this.mode.dispose();
     if (this.net) this.net.detach();
     Effects.clearAll();
-    HUD.closeBuy();
+    Sound.stopVoices();
+    HUD.clearRound();
   }
 }
 
@@ -1048,14 +1063,19 @@ class ModeComp {
     for (const a of g.actors) {
       if (!a.alive) { a.inv.primary = null; a.inv.secondary = null; a.inv.nades = { he: 0, flash: 0, smoke: 0 }; a.armor = 0; a.helmet = false; a.inv.defuser = false; }
       a.inv.c4 = false;
+      // 收束所有跨回合的动作状态：安放/拆除进度、致盲、投掷蓄力、换弹、瞄准镜都不能带进新回合
+      a.planting = false; a.plantT = 0; a.defusing = false; a.defuseT = 0;
+      a.blind = 0; a.blindMax = 0; a.nadeHold = 0; a.throwAt = 0; a.reloading = false; a.scoped = 0;
+      if (a.brain) { a.brain.reset(); a.brain.nade = null; a.brain.nadeUsedOn = null; }
       this.defaultPistol(a);
       for (const s of ['primary', 'secondary']) if (a.inv[s]) { const w = a.inv[s]; w.reserve = w.def.reserve; }
       a.spawnAt(pts[a.team].pop() || g.map.spawns[a.team][0], a.team === 'T' ? 0 : Math.PI);
       a.roundKills = 0;
     }
-    // 炸弹
+    // 炸弹：旧对象已由 clearRoundFx → clearBomb 清空，这里为新回合重新建立携带者与完整状态
     const ts = g.actors.filter((a) => a.team === 'T');
-    if (ts.length) { const c = pick(ts); c.inv.c4 = true; this.bomb = { carrier: c, dropped: false, planted: false, pos: new THREE.Vector3(), timer: 40, defuseT: 0, beepT: 0, exploded: false, defused: false }; }
+    if (ts.length) { const c = pick(ts); c.inv.c4 = true; this.bomb = { carrier: c, dropped: false, planted: false, pos: new THREE.Vector3(), timer: 40, defuseT: 0, beepT: 0, lightT: 0, exploded: false, defused: false, defuser: null, drop: null }; }
+    else this.bomb = null;
     this.phase = 'freeze'; this.t = this.freezeTime; g.frozen = true; g.noFire = true;
     for (const a of g.actors) if (a.isBot) g.botBuy(a);
     this.assignTasks();
@@ -1107,6 +1127,8 @@ class ModeComp {
   buyTimeLeft() { return this.phase === 'freeze' ? this.t + (this.buyWindow - this.freezeTime) : Math.max(0, (this.buyWindow - this.freezeTime) - (this.roundTime - this.t)); }
   timeLeft() { if (this.phase === 'freeze') return this.t; if (this.bomb && this.bomb.planted && !this.bomb.defused && !this.bomb.exploded) return null; return this.phase === 'live' ? this.t : 0; }
   canPlant(a) { return this.phase === 'live' && this.bomb && !this.bomb.planted && a.team === 'T'; }
+  // 只有 live 阶段允许改变战斗/炸弹状态；freeze 冻结期、post 回合收尾期、over 整局结束都不行
+  combatLive() { return this.phase === 'live'; }
 
   tick(dt) {
     const g = this.g;
@@ -1135,7 +1157,15 @@ class ModeComp {
       if (B.beepT <= 0) {
         B.beepT = B.timer < 2 ? 0.12 : lerp(0.15, 1.0, Math.pow(frac, 1.3));
         g.playAt('beep', B.pos, { vol: 0.8, ref: 4, roll: 0.9, rev: 0.1 });
-        if (this.bombLight) { this.bombLight.material.color.setRGB(8, 0.4, 0.3); setTimeout(() => this.bombLight && this.bombLight.material.color.setRGB(0.6, 0.02, 0.02), 90); }
+        // 指示灯随蜂鸣脉冲：用随 tick 推进的计时器，不再用 setTimeout（回合切换后旧闭包会改到新炸弹的灯）
+        if (this.bombLight) {
+          this.bombLight.material.color.setRGB(8, 0.4, 0.3);
+          B.lightT = 0.09;
+        }
+      }
+      if (B.lightT > 0) {
+        B.lightT -= dt;
+        if (B.lightT <= 0 && this.bombLight) this.bombLight.material.color.setRGB(0.6, 0.02, 0.02);
       }
       // 拆弹
       let defuser = null;
@@ -1196,13 +1226,18 @@ class ModeComp {
 
   dropBomb(a) {
     const g = this.g, B = this.bomb; if (!B) return;
+    // 已安放/已掉落或回合不在 live（post 阶段阵亡、freeze 掉线等）时不再产生新的掉落物，杜绝双份 C4
+    if (B.planted || B.dropped || this.phase !== 'live') { if (a) a.inv.c4 = false; return; }
+    // 携带者身份在此方法内一并收束：无论谁调用（阵亡/手动丢弃/掉线），背包与场景状态都保持一致
+    a.inv.c4 = false;
     const d = g.dropWeapon(a, null, true);
     B.dropped = true; B.carrier = null; B.drop = d; B.pos.copy(a.pos);
-    g.later(1.5, () => { if (B.drop && B.drop.rest) B.pos.copy(B.drop.pos); });
+    g.later(1.5, () => { if (B.drop && B.drop.rest && this.bomb === B) B.pos.copy(B.drop.pos); });
     g.center((P) => P.team === 'T' ? ['炸弹已掉落', '', 2] : null);
   }
   pickupBomb(a) {
     const g = this.g, B = this.bomb; if (!B) return;
+    if (!B.dropped || B.planted || this.phase !== 'live' || a.inv.c4) return;
     a.inv.c4 = true; B.dropped = false; B.carrier = a; B.drop = null;
     g.center((P) => P === a ? ['你捡起了 C4', '', 2] : null); a.sfx('magin', 0.4);
     if (a.isBot) {
@@ -1212,7 +1247,8 @@ class ModeComp {
   }
   plantBomb(a, site) {
     const g = this.g, B = this.bomb;
-    B.planted = true; B.dropped = false; B.carrier = null; B.timer = 40; B.beepT = 0; B.site = site;
+    if (!B || B.planted || this.phase !== 'live') return;
+    B.planted = true; B.dropped = false; B.carrier = null; B.timer = 40; B.beepT = 0; B.lightT = 0; B.site = site;
     B.pos.set(a.pos.x, a.pos.y, a.pos.z); B.yaw = a.yaw;
     const m = g.bombModel(B.pos, a.yaw);
     this.bombMesh = m.group; this.bombLight = m.light;
@@ -1247,6 +1283,9 @@ class ModeComp {
     const g = this.g;
     if (this.phase !== 'live') return;
     this.phase = 'post'; this.t = 5.5;
+    // 收尾期冻结一切战斗动作：禁止开火/投掷/安放，所有进行中的安放拆除立刻中断
+    g.frozen = false; g.noFire = true;
+    for (const a of g.actors) { a.planting = false; a.defusing = false; }
     this.score[winner]++;
     const loser = winner === 'CT' ? 'T' : 'CT';
     const bonus = reason === 'bomb' || reason === 'defuse' ? 3500 : 3250;
@@ -1264,7 +1303,6 @@ class ModeComp {
     const why = { elim: '全歼敌方', time: '时间耗尽', bomb: '目标已摧毁', defuse: '炸弹已拆除' }[reason];
     g.center([winner === 'CT' ? '反恐精英获胜' : '恐怖分子获胜', winner === 'CT' ? 'win-ct' : 'win-t', 5, `${why}${mvp ? ' · 本局 MVP：' + mvp.name : ''}`]);
     g.sound2d((a) => [winner === a.team ? 'round_win' : 'round_lose', 0.55]);
-    g.noFire = false;
   }
   finish() {
     const g = this.g;

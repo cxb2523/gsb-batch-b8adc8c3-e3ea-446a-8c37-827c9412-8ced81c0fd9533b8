@@ -7,6 +7,7 @@ const Sound = (() => {
   let SR = 44100;
   const B = {};            // name → [AudioBuffer...]
   let voices = 0;
+  const active = new Set();   // 当前在播的 BufferSource（不含循环环境风声），用于回合切换时一次性收声
   let windNode = null, windGain = null;
   let tinnitusOsc = null, tinnitusGain = null;
   let muffle = null;       // 闪光/爆炸后的低通
@@ -311,7 +312,8 @@ const Sound = (() => {
       }
       src.start(ctx.currentTime + (o.delay || 0));
       voices++;
-      src.onended = () => { voices--; try { g.disconnect(); } catch (e) { /* noop */ } };
+      active.add(src);
+      src.onended = () => { voices--; active.delete(src); try { g.disconnect(); } catch (e) { /* noop */ } };
       return src;
     },
 
@@ -355,7 +357,19 @@ const Sound = (() => {
       muffle.frequency.setValueAtTime(lerp(20000, 700, amount), t);
       muffle.frequency.setTargetAtTime(20000, t + dur * 0.4, dur * 0.3);
     },
-    stopAll() { if (tinnitusGain) tinnitusGain.gain.setValueAtTime(0, ctx.currentTime); if (muffle) muffle.frequency.setValueAtTime(20000, ctx.currentTime); },
+    // 回合收束：停掉所有上一回合的枪声/提示音/延迟音效（循环环境风声保留）
+    stopVoices() {
+      if (!ctx || !active.size) return;
+      const list = [...active]; active.clear();
+      for (const src of list) { try { src.onended = null; src.stop(); } catch (e) { /* 已结束 */ } }
+      voices = 0;
+      if (tinnitusGain) tinnitusGain.gain.cancelScheduledValues(ctx.currentTime), tinnitusGain.gain.setValueAtTime(0, ctx.currentTime);
+      if (muffle) muffle.frequency.cancelScheduledValues(ctx.currentTime), muffle.frequency.setValueAtTime(20000, ctx.currentTime);
+    },
+    stopAll() {
+      api.stopVoices();
+      if (tinnitusGain) tinnitusGain.gain.setValueAtTime(0, ctx.currentTime); if (muffle) muffle.frequency.setValueAtTime(20000, ctx.currentTime);
+    },
   };
   Settings.onChange((d) => api.setVolume(d.volume));
   return api;

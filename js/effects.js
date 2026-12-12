@@ -407,8 +407,17 @@ const Effects = (() => {
       for (const sys of [P, PA, smokeSys]) { sys.mat.uniforms.fogColor.value.copy(color); sys.mat.uniforms.fogDensity.value = density; }
     },
     clearRound() {
+      // 回合收束：烟雾、弹壳、曳光全部清掉
       smokes.length = 0; smokeSys.clear(); shells.length = 0;
       for (const t of tracers) { t.active = false; t.mesh.visible = false; }
+      // 上一回合的飞散粒子（血雾/爆炸碎屑/尘烟/火花）也必须在新回合开始前消失
+      P.clear(); PA.clear();
+      // 血迹与爆炸焦痕属于“尸体/临时特效”，随回合清走；墙面弹孔是固定池的地图磨损，保留
+      blood.clear(); scorch.clear();
+      // 枪口焰 Sprite 与动态点光源立即熄灭，避免旧闪光/爆炸光带入新回合
+      for (const f of flashes) f.sp.visible = false;
+      for (const L of lights) { L.t = L.dur; L.l.intensity = 0; }
+      shellMesh.count = 0; shellMesh.instanceMatrix.needsUpdate = true;
     },
     clearAll() { api.clearRound(); holes.clear(); blood.clear(); scorch.clear(); P.clear(); PA.clear(); },
   };

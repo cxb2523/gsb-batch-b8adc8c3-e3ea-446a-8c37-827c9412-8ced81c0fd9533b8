@@ -421,7 +421,15 @@ class NetClient {
         break;
       }
       case 'nade': { const a = A(ev.a); if (a) g.spawnGrenade(ev.id, vn(ev.p), vn(ev.v), a); break; }
-      case 'clr': g.clearRoundFx(); this.drops.clear(); break;
+      case 'clr':
+        // 房主的回合收束：除场景外，还必须丢弃所有尚未到播放时刻的上一回合事件，
+        // 否则旧 drop/nade/fx/snd 会在新回合开始后才演出（旧掉落残留、幽灵 C4、旧音效串台）
+        g.clearRoundFx();
+        this.evq.length = 0;
+        this.drops.clear();
+        if (g.mode.clearBomb) g.mode.clearBomb();
+        else if (g.mode.clearMesh) g.mode.clearMesh();
+        break;
       case 'c4x': g.c4Fx(vn(ev.p)); break;
       default: break;
     }
@@ -461,14 +469,20 @@ class ModeMirror {
   buyTimeLeft() { return this.bt; }
   timeLeft() { return this.tl; }
   syncBomb(b) {
-    if (!b) { this.bomb = null; this.clearMesh(); return; }
+    if (!b) { this.clearBomb(); return; }
     const B = this.bomb || (this.bomb = { pos: new THREE.Vector3() });
     B.dropped = !!b.d; B.planted = !!b.p; B.exploded = !!b.e; B.defused = !!b.f; vn(b.x, B.pos);
     if (B.planted && !this.bombMesh) { const m = this.g.bombModel(B.pos, b.y); this.bombMesh = m.group; }
+    if (!B.planted && this.bombMesh) { this.g.scene.remove(this.bombMesh); this.bombMesh = null; }
     if (B.exploded && this.bombMesh) this.bombMesh.visible = false;
   }
+  // 与房主端 ModeComp.clearBomb 同名：回合收束时连模型带镜像状态一起清干净
+  clearBomb() {
+    if (this.bombMesh) this.g.scene.remove(this.bombMesh);
+    this.bombMesh = null; this.bomb = null;
+  }
   clearMesh() { if (this.bombMesh) this.g.scene.remove(this.bombMesh); this.bombMesh = null; }
-  dispose() { this.clearMesh(); }
+  dispose() { this.clearBomb(); }
 }
 
 // ======================================================================

@@ -537,7 +537,8 @@ class Actor {
       if (now >= this.throwAt) { this.throwAt = 0; this.throwNade(); }
       return;
     }
-    if (this.game.noFire) return;
+    // 冻结期/回合收尾期禁止投掷：防止 post 阶段扔出的手雷把旧状态（或新回合开局）搅乱
+    if (this.game.noFire || (this.game.mode && this.game.mode.combatLive && !this.game.mode.combatLive())) { this.nadeHold = 0; return; }
     if ((c.attack || c.attack2) && !this.nadeHold) {
       this.nadeHold = c.attack ? 1 : 2; this.pinTime = now;
       this.events.push({ t: 'pin' });
@@ -555,6 +556,10 @@ class Actor {
   }
   throwNade() {
     const g = this.game, id = this.weapon.id;
+    // 出手前再确认一次阶段与库存：回合可能在拔保险之后已经结束
+    if (!this.alive || this.inv.nades[id] <= 0 || (g.mode && g.mode.combatLive && !g.mode.combatLive())) {
+      this.throwAt = 0; this.nadeHold = 0; return;
+    }
     let pdeg = -this.pitch / DEG;
     pdeg = pdeg < 0 ? -10 + pdeg * (80 / 90) : -10 + pdeg * (100 / 90);
     const ang = -pdeg * DEG;
@@ -576,7 +581,8 @@ class Actor {
   updateC4(dt) {
     const c = this.cmd, g = this.game;
     const site = g.map.inSite(this.pos);
-    const want = (c.attack || c.use) && this.onGround && site && g.mode.canPlant && g.mode.canPlant(this);
+    // canPlant 内部已限定 live 阶段；这里再兜底，确保 post/freeze 阶段安放动作不会残留
+    const want = (c.attack || c.use) && this.onGround && site && g.mode.canPlant && g.mode.canPlant(this) && (!g.mode.combatLive || g.mode.combatLive());
     if (want) {
       if (!this.planting) { this.planting = true; this.plantT = 0; this.events.push({ t: 'plant' }); }
       const before = this.plantT;

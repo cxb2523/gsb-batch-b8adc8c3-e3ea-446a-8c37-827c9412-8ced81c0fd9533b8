@@ -28,6 +28,19 @@ const HUD = (() => {
     bind(g) { game = g; feed.length = 0; E.killfeed.innerHTML = ''; for (const k in cache) delete cache[k]; crossKey = ''; api.closeBuy(); },
     get buyOpen() { return buyOpen; },
 
+    // 回合收束：清掉上一回合的所有临时提示（击杀信息/受击方向/命中标记/中央字幕/安放拆除进度）
+    clearRound() {
+      feed.length = 0;
+      E.killfeed.innerHTML = '';
+      E.dmgdir.innerHTML = '';
+      E.center.style.opacity = 0; E.subcenter.style.opacity = 0;
+      centerT = 0; hitT = 0;
+      E.hitmarker.style.opacity = 0;
+      show('progress', false);
+      show('spectate', false);
+      api.closeBuy();
+    },
+
     drawCrosshair(extra, hide) {
       const S = Settings.data;
       const key = [S.crossSize, S.crossGap, S.crossThick, S.crossColor, S.crossDot, S.crossOutline, Math.round(extra * 2), hide].join('|');
