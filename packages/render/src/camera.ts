@@ -82,6 +82,19 @@ export interface CameraConfig {
 let cameraReducedMotion = false;
 let smoothedView: CameraView | null = null;
 let smoothedScaleFloor: number | null = null;
+/** Eased version of the "zoom out just enough to contain everyone from the
+ * lagging centre" term in containFighters. That term used to track the
+ * fighters' frame-to-frame spread with no smoothing of its own, so two
+ * fighters pacing back and forth (or a pack swaying) moved the zoom every
+ * single frame -- a visible push-pull even though the damped centre itself
+ * was calm. Easing it filters that oscillation. The eased value is only
+ * ever used via min(rawNeedScale, easedNeedScale) in containFighters, so
+ * this memory can solely *widen* the frame: a sudden spread is still
+ * honoured instantly (never a cropped fighter), and only the zoom-back-in
+ * direction -- the one pacing fighters oscillate in -- is slowed. Like the
+ * other module state below, this is presentation-only and never touches
+ * Sim state. */
+let smoothedNeedScale: number | null = null;
 /** The widest zoom the camera may use is derived every frame from how many
  * fighters are alive and how far apart they stand, so it jumps whenever
  * someone is knocked out, respawns or gets launched. In production that
@@ -92,6 +105,10 @@ let smoothedScaleFloor: number | null = null;
  * scripts/camera-motion-metrics.mjs. */
 const FLOOR_ZOOM_OUT_TAU_MS = 200;
 const FLOOR_ZOOM_IN_TAU_MS = 2000;
+/** How slowly the containment zoom pushes back *in* once fighters stop
+ * spreading. Zoom-out stays instant via the min(raw, eased) clamp, so this
+ * only ever governs the direction two pacing fighters pump the lens in. */
+const NEED_ZOOM_IN_TAU_MS = 900;
 
 function easeScaleFloor(target: number, dtMs: number): number {
   if (smoothedScaleFloor === null) {
@@ -101,6 +118,15 @@ function easeScaleFloor(target: number, dtMs: number): number {
   const tau = target < smoothedScaleFloor ? FLOOR_ZOOM_OUT_TAU_MS : FLOOR_ZOOM_IN_TAU_MS;
   smoothedScaleFloor += (target - smoothedScaleFloor) * (1 - Math.exp(-dtMs / tau));
   return smoothedScaleFloor;
+}
+
+function easeNeedScale(target: number, dtMs: number): number {
+  if (smoothedNeedScale === null) {
+    smoothedNeedScale = target;
+    return target;
+  }
+  smoothedNeedScale += (target - smoothedNeedScale) * (1 - Math.exp(-dtMs / NEED_ZOOM_IN_TAU_MS));
+  return smoothedNeedScale;
 }
 
 
@@ -123,6 +149,17 @@ function easeScaleFloor(target: number, dtMs: number): number {
 const GROUND_BIAS = 0.35;
 const FOLLOW_TAU_MS = 300;
 const REDUCED_MOTION_TAU_MS = 500;
+/** Time constant for the *zoom-in* half of the scale easing, deliberately
+ * longer than the pan follow's. Zoom-out keeps the ordinary follow tau (it
+ * is the direction that keeps a spreading fighter on screen, so it must stay
+ * quick); zoom-in is the direction two approaching fighters oscillate in as
+ * they pace, and easing it longer is what turns their back-and-forth into
+ * one steady, slightly-wide framing instead of a repeated push-pull. It
+ * cannot hide a fighter: containFighters() below only ever widens this
+ * suggestion, and a genuine tightening still converges within a couple of
+ * seconds (well inside the "reaches its new framing" test window). */
+const ZOOM_IN_TAU_MS = 650;
+const REDUCED_ZOOM_IN_TAU_MS = 1100;
 /** A jump this large (in fractions of the view) is a cut, not a move: a
  * new match, a stage change or a spectator switching whom they watch.
  * Easing across it would look like a long, wrong slide. */
@@ -134,6 +171,7 @@ const SNAP_DISTANCE_VIEWS = 1.5;
 export function resetCameraSmoothing(): void {
   smoothedView = null;
   smoothedScaleFloor = null;
+  smoothedNeedScale = null;
 }
 
 export function setCameraReducedMotion(reduced: boolean): void {
@@ -143,6 +181,7 @@ export function setCameraReducedMotion(reduced: boolean): void {
   // from a stale, possibly far-away point.
   smoothedView = null;
   smoothedScaleFloor = null;
+  smoothedNeedScale = null;
 }
 
 export function isCameraReducedMotion(): boolean {
@@ -180,13 +219,22 @@ export function computeCamera(
   ) {
     smoothedView = raw;
     smoothedScaleFloor = null;
+    smoothedNeedScale = null;
     return raw;
   }
+  // Asymmetric zoom: pull back (raw scale smaller than the current frame)
+  // at the ordinary follow rate so a spreading fight is never cropped, but
+  // close in (raw scale larger) more slowly so two pacing fighters do not
+  // pump the lens every time they trade a few units of ground. containFighters
+  // can only widen this, so the slower direction stays safe.
+  const zoomInTau = cameraReducedMotion ? REDUCED_ZOOM_IN_TAU_MS : ZOOM_IN_TAU_MS;
+  const scaleTau = raw.scale < smoothedView.scale ? tau : zoomInTau;
+  const scaleT = 1 - Math.exp(-dt / scaleTau);
   smoothedView = containFighters(
     {
       centerX: lerp(smoothedView.centerX, raw.centerX, t),
       centerY: lerp(smoothedView.centerY, raw.centerY, t),
-      scale: lerp(smoothedView.scale, raw.scale, t),
+      scale: lerp(smoothedView.scale, raw.scale, scaleT),
     },
     positions,
     cfg,
@@ -273,14 +321,18 @@ function containFighters(
   const arenaSpanY = Math.max(1, cfg.arena.maxY - cfg.arena.minY);
   const arenaFitScale = Math.min(cfg.viewWidth / arenaSpanX, cfg.viewHeight / arenaSpanY);
   const scaleFloor = Math.max(easeScaleFloor(Math.min(cfg.minScale, arenaFitScale), dtMs), minSizeFloorScale ?? 0);
-  const scale = Math.max(
-    scaleFloor,
-    Math.min(
-      eased.scale,
-      needHalfW > 0 ? halfW / needHalfW : eased.scale,
-      needHalfH > 0 ? halfH / needHalfH : eased.scale,
-    ),
-  );
+  // The raw containment zoom follows the fighters' spread exactly, so on
+  // its own it pumps every time two fighters pace back and forth. Ease the
+  // zoom-in direction and take the smaller of raw vs. eased: the frame can
+  // only ever get wider than the raw minimum, never tighter, so a sudden
+  // real spread (the zoom-out direction) is still covered immediately --
+  // smoothing never costs a fighter -- while the recurring zoom-in of a
+  // pacing pair is filtered into one steady framing.
+  const rawNeedScaleX = needHalfW > 0 ? halfW / needHalfW : Infinity;
+  const rawNeedScaleY = needHalfH > 0 ? halfH / needHalfH : Infinity;
+  const rawNeedScale = Math.min(rawNeedScaleX, rawNeedScaleY);
+  const needScale = Math.min(rawNeedScale, easeNeedScale(rawNeedScale, dtMs));
+  const scale = Math.max(scaleFloor, Math.min(eased.scale, needScale));
   return { centerX, centerY, scale };
 }
 

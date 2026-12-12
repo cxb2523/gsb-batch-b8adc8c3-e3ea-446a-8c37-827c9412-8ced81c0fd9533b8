@@ -35,6 +35,13 @@ export class SpectatorController {
   private followIndex: number | null = null;
   private readonly camera: SmoothedCamera;
   private active = false;
+  /** Identity of the target the smoothed camera is currently gliding
+   * toward. Smoothing is a cross-frame memory: when the watched subject
+   * changes discontinuously (cycling to another survivor, toggling
+   * overview, or the followed fighter being eliminated and replaced) the
+   * camera must cut straight to the new subject, not sweep across the
+   * arena from the previous one. */
+  private smoothedTargetKey: string | null = null;
 
   constructor(
     adapter: MatchAdapter,
@@ -70,6 +77,10 @@ export class SpectatorController {
   deactivate(): void {
     this.active = false;
     this.followIndex = null;
+    // Forget the watched subject: the next activation starts a fresh
+    // follow and must cut to its subject, not inherit this session's
+    // in-flight smoothing.
+    this.smoothedTargetKey = null;
   }
 
   toggleOverview(): void {
@@ -106,7 +117,9 @@ export class SpectatorController {
     }
 
     let target: CameraView;
+    let targetKey: string;
     if (this.mode === 'follow' && this.followIndex !== null && input.positions[this.followIndex]) {
+      targetKey = `follow:${this.followIndex}`;
       target = computeFollowCamera(input.positions[this.followIndex] as { x: number; y: number }, {
         viewWidth: input.viewWidth,
         viewHeight: input.viewHeight,
@@ -114,6 +127,10 @@ export class SpectatorController {
         verticalOffset: FOLLOW_VERTICAL_OFFSET,
       });
     } else {
+      // Overview (or the no-survivors fallback): one shared subject, so a
+      // changing survivor roster inside it is a content change the
+      // overview camera itself eases, not a watched-subject change.
+      targetKey = 'overview';
       const survivorPositions = this.adapter
         .survivorIndices()
         .map((i) => input.positions[i])
@@ -128,6 +145,16 @@ export class SpectatorController {
         OVERVIEW_PADDING,
       );
     }
+
+    // Discontinuous subject change: align immediately instead of gliding
+    // in from the previous subject's position. The first frame after
+    // activation (stored key still null) is treated the same way, so
+    // entering spectator mode cuts straight to its subject rather than
+    // sweeping in from the constructor's placeholder view.
+    if (this.smoothedTargetKey !== targetKey) {
+      this.camera.snapTo(target);
+    }
+    this.smoothedTargetKey = targetKey;
     return this.camera.update(target, input.dtSeconds);
   }
 }

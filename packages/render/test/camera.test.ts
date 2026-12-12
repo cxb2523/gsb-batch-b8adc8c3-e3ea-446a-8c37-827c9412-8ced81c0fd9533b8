@@ -12,6 +12,7 @@ import {
   type ArenaBounds,
   type CameraConfig,
 } from '../src/camera.ts';
+import { matchCameraConfig } from '../src/framing.ts';
 
 const EPS = 1e-6;
 
@@ -581,4 +582,90 @@ test('a sudden jump in the arena floor (a knockout shrinking the framing box) ea
   let cam = next;
   for (let i = 0; i < 600; i++) cam = computeCamera(crowd, tight, 1000 / 60);
   assert.ok(cam.scale > settled.scale * 1.9, 'zoom still reaches the new framing within ten seconds');
+});
+
+// Asymmetric zoom (spectator push-pull fix): zooming IN (the direction two
+// approaching/pacing fighters oscillate in) closes more slowly than zooming
+// OUT (the crop-safety direction, which keeps its ordinary follow rate).
+// A single centered fighter whose framing is set entirely by the arena
+// floor keeps containFighters from interfering, so the measured fraction
+// is the scale lerp's own.
+test('zoom-in eases more slowly than zoom-out, while zoom-out keeps the follow rate', () => {
+  const fighter = [{ x: 0, y: 200 }];
+  const mid = cfg({ arena: { minX: -400, maxX: 400, minY: 0, maxY: 400 } });
+  const tighter = cfg({ arena: { minX: -240, maxX: 240, minY: 0, maxY: 240 } });
+  const wider = cfg({ arena: { minX: -666, maxX: 666, minY: 0, maxY: 666 } });
+  const rawMid = computeRawCamera(fighter, mid);
+  const rawIn = computeRawCamera(fighter, tighter);
+  const rawOut = computeRawCamera(fighter, wider);
+
+  resetCameraSmoothing();
+  computeCamera(fighter, mid, 16.7);
+  const inFrac =
+    (computeCamera(fighter, tighter, 16.7).scale - rawMid.scale) / (rawIn.scale - rawMid.scale);
+
+  resetCameraSmoothing();
+  computeCamera(fighter, mid, 16.7);
+  const outFrac =
+    (computeCamera(fighter, wider, 16.7).scale - rawMid.scale) / (rawOut.scale - rawMid.scale);
+
+  // Expected one-frame fractions for the two time constants.
+  assert.ok(Math.abs(inFrac - (1 - Math.exp(-16.7 / 650))) < 1e-3, `zoom-in frac ${inFrac}`);
+  assert.ok(Math.abs(outFrac - (1 - Math.exp(-16.7 / 300))) < 1e-3, `zoom-out frac ${outFrac}`);
+  assert.ok(inFrac < outFrac, 'zoom-in must close more slowly than zoom-out');
+});
+
+// A single very long frame (a stutter) may advance the camera by at most
+// the 250ms dt clamp's worth -- it must never collapse the whole easing in
+// one step and visibly jump the next frame.
+test('one huge frame delta is clamped and does not collapse the easing', () => {
+  const fighter = [{ x: 0, y: 200 }];
+  const mid = cfg({ arena: { minX: -400, maxX: 400, minY: 0, maxY: 400 } });
+  const tighter = cfg({ arena: { minX: -240, maxX: 240, minY: 0, maxY: 240 } });
+  const rawMid = computeRawCamera(fighter, mid);
+  const rawIn = computeRawCamera(fighter, tighter);
+
+  resetCameraSmoothing();
+  computeCamera(fighter, mid, 16.7);
+  const huge = computeCamera(fighter, tighter, 99999);
+  const frac = (huge.scale - rawMid.scale) / (rawIn.scale - rawMid.scale);
+  const clamped = 1 - Math.exp(-250 / 650);
+  assert.ok(Math.abs(frac - clamped) < 1e-3, `huge-dt frac ${frac} vs clamped ${clamped}`);
+  assert.ok(frac < 0.95, 'a single stutter frame must not land the camera on its target');
+});
+
+// Two fighters pacing back and forth over a spread that actually binds the
+// zoom must not pump the lens: the frame-to-frame zoom rate stays low and
+// neither fighter is ever cropped.
+test('two pacing fighters hold a near-steady zoom and never leave the frame', () => {
+  const stage = {
+    platforms: [{ minX: -480, maxX: 480, y: 0 }],
+    blastMinX: -620, blastMaxX: 620, blastMinY: -260, blastMaxY: 520,
+  };
+  resetCameraSmoothing();
+  const scales: number[] = [];
+  let cropped = 0;
+  for (let i = 0; i < 900; i++) {
+    const d = 250 * Math.sin(i / 8);
+    const fighters = [{ x: -d, y: 0 }, { x: d, y: 0 }];
+    const spanX = Math.max(...fighters.map((p) => p.x)) - Math.min(...fighters.map((p) => p.x)) + 40;
+    const view = computeCamera(fighters, matchCameraConfig(stage, 1080, 720, 2, spanX), 1000 / 60);
+    if (i > 300) {
+      scales.push(view.scale);
+      const halfW = 1080 / 2 / view.scale;
+      const halfH = 720 / 2 / view.scale;
+      if (fighters.some((p) => Math.abs(p.x - view.centerX) > halfW || Math.abs(p.y - view.centerY) > halfH)) {
+        cropped++;
+      }
+    }
+  }
+  let maxRate = 0;
+  for (let i = 1; i < scales.length; i++) {
+    maxRate = Math.max(maxRate, Math.abs(Math.log(scales[i]! / scales[i - 1]!)) * 60);
+  }
+  // Pre-fix this measured 3.88/s; the asymmetric + containment easing
+  // keeps it comfortably under the whole-match zoom ceiling (0.09 mean is
+  // far looser; this guards the transient pump specifically).
+  assert.ok(maxRate < 3.2, `pacing zoom rate ${maxRate}/s should stay below the pre-fix 3.88/s`);
+  assert.equal(cropped, 0, 'a pacing fighter was cropped');
 });

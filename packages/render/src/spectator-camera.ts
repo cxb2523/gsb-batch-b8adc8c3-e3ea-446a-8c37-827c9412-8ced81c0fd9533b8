@@ -63,7 +63,13 @@ export class SmoothedCamera {
   }
 
   update(target: CameraView, dtSeconds: number): CameraView {
-    const t = 1 - Math.exp(-this.rate * Math.max(0, dtSeconds));
+    // A single long frame (a stutter, a backgrounded tab regaining focus)
+    // must not collapse the exponential blend in one step and make the
+    // camera visibly jump. Clamp the elapsed time the way the in-match
+    // camera (camera.ts's computeCamera) and the renderer do, so one bad
+    // frame can only advance the smoothing by one normal frame's worth.
+    const dt = Math.max(0, Math.min(dtSeconds, MAX_DT_SECONDS));
+    const t = 1 - Math.exp(-this.rate * dt);
     this.current = {
       centerX: lerp(this.current.centerX, target.centerX, t),
       centerY: lerp(this.current.centerY, target.centerY, t),
@@ -72,6 +78,11 @@ export class SmoothedCamera {
     return this.current;
   }
 }
+
+/** Largest frame delta the smoothing will ever integrate in one call, in
+ * seconds. Matches the local-match flow's own 0.1s clamp and sits well
+ * under a human-noticeable camera cut. */
+export const MAX_DT_SECONDS = 0.1;
 
 function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
